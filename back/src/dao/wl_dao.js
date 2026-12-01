@@ -937,3 +937,15 @@ exports.deleteEvent = async (id) => {
 exports.getApproversByGroupSite = async (group, site) => {
   return exports.getUsersByNicknames;
 };
+
+
+// Registered member names used by manual work-log entry.
+exports.getWorkerNames = async () => {
+  const conn = await pool.getConnection(async c => c);
+  try {
+    const [rows] = await conn.query(
+      "SELECT DISTINCT nickname AS name FROM Users WHERE status = 'A' AND nickname IS NOT NULL ORDER BY nickname"
+    );
+    return rows.map(row => row.name).filter(name => typeof name === 'string' && name.trim());
+  } finally { conn.release(); }
+};

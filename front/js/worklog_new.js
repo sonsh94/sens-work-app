@@ -240,6 +240,57 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+
+  let memberNames = null;
+  const workerList = document.createElement('datalist');
+  workerList.id = 'registered-worker-names';
+  document.body.appendChild(workerList);
+  async function loadMemberNames() {
+    try {
+      const response = await axios.get(`${API}/wl/workers`, { headers: authH() });
+      if (!Array.isArray(response.data.names)) throw new Error('Invalid member list');
+      memberNames = new Set(response.data.names);
+      workerList.replaceChildren(...[...memberNames].map(name => {
+        const option = document.createElement('option');
+        option.value = name;
+        return option;
+      }));
+    } catch {
+      memberNames = null;
+      showToast('error', '회원 목록을 불러오지 못했습니다. 저장 시 다시 확인합니다.');
+    }
+  }
+  function bindWorkerName(input) {
+    input.setAttribute('list', workerList.id);
+    input.placeholder = '등록된 회원 이름 입력/선택';
+    input.addEventListener('input', () => input.setCustomValidity(''));
+    input.addEventListener('change', () => {
+      const valid = memberNames?.has(input.value.trim());
+      input.setCustomValidity(valid ? '' : '등록된 회원 이름과 정확히 일치해야 합니다.');
+    });
+  }
+  function validateWorkerNames() {
+    if (!memberNames) {
+      showToast('error', '회원 목록을 확인한 후 다시 저장해주세요.');
+      return false;
+    }
+    const inputs = $('.task-man-input');
+    for (const input of inputs) {
+      if (!memberNames.has(input.value.trim())) {
+        input.setCustomValidity('등록된 회원 이름과 정확히 일치해야 합니다.');
+        goStep(3);
+        input.focus();
+        input.reportValidity();
+        showToast('error', '작업자는 등록된 회원 이름으로 입력/선택해주세요.');
+        return false;
+      }
+      input.setCustomValidity('');
+    }
+    return inputs.length > 0;
+  }
+  $('.task-man-input').forEach(bindWorkerName);
+  await loadMemberNames();
+
   /* ══ Worker 관련 ══ */
   function calcWD(c) {
     const s = c.querySelector('.worker-start-time')?.value || '', e = c.querySelector('.worker-end-time')?.value || '';
@@ -259,7 +310,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const d = document.createElement('div'); d.className = 'task-man-container';
     d.innerHTML = `<div class="worker-main-row"><input type="text" class="task-man-input" placeholder="이름" value="${name.replace(/"/g,'&quot;')}" required><select class="task-man-role"><option value="main"${role==='main'?' selected':''}>main</option><option value="support"${role==='support'?' selected':''}>support</option></select><button type="button" class="btn-remove remove-worker">−</button></div><div class="worker-time-row"><div><label>START</label><input type="time" class="worker-start-time"></div><div><label>END</label><input type="time" class="worker-end-time"></div><div><label>NONE(분)</label><input type="number" class="worker-none-time" min="0" value="0"></div><div><label>MOVE(분)</label><input type="number" class="worker-move-time" min="0" value="0"></div></div><div class="worker-duration-preview">실 작업: <span class="worker-calc-duration">—</span></div>`;
     d.querySelector('.remove-worker').addEventListener('click', () => { d.remove(); updRmBtns(); });
-    bindWTC(d); return d;
+    bindWTC(d); bindWorkerName(d.querySelector('.task-man-input')); return d;
   }
   function updRmBtns() { const b = $$('.remove-worker'); b.forEach((x, i) => { x.disabled = (i === 0 && b.length === 1); }); }
   document.getElementById('add-worker')?.addEventListener('click', () => { const c = document.getElementById('task-mans-container'), ba = c.querySelector('.worker-bulk-actions'); c.insertBefore(mkWorker(), ba); updRmBtns(); });
@@ -291,6 +342,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       case 2: { if (getV('workType') === 'SELECT') { showToast('error','WORK TYPE을 선택하세요.'); return false; } return true; }
       case 3: {
+        if (!validateWorkerNames()) return false;
         const cs = $$('.task-man-container');
         const ns = cs.map(c => c.querySelector('.task-man-input')?.value.trim()).filter(Boolean);
         if (!ns.length) { showToast('error','작업자를 1명 이상 입력하세요.'); return false; }
@@ -582,6 +634,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   /* ══ Submit ══ */
   document.getElementById('confirm-save')?.addEventListener('click', async () => {
+    if (!memberNames) await loadMemberNames();
+    if (!validateWorkerNames()) return;
     hideAll();
     const workers = $$('.task-man-container').map(c => ({ name: c.querySelector('.task-man-input')?.value.trim() || '', role: c.querySelector('.task-man-role')?.value || 'main', start_time: c.querySelector('.worker-start-time')?.value ? c.querySelector('.worker-start-time').value + ':00' : null, end_time: c.querySelector('.worker-end-time')?.value ? c.querySelector('.worker-end-time').value + ':00' : null, none_time: Number(c.querySelector('.worker-none-time')?.value) || 0, move_time: Number(c.querySelector('.worker-move-time')?.value) || 0 })).filter(w => w.name);
     const task_description = $$('.task-description-input').map(el => el.value.trim()).filter(Boolean).join('\n');
