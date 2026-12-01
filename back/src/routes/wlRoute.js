@@ -10,6 +10,8 @@ const router  = express.Router();
 const ctrl    = require('../controllers/wlController');
 const jwt     = require('../../config/jwtMiddleware');
 
+router.get('/overseas-workload', jwt, require('../controllers/overseasWorkloadController').get);
+
 // 마스터 데이터
 router.get('/master/work-items', jwt, ctrl.getWorkItemMaster);
 router.get('/master/parts',      jwt, ctrl.getPartMaster);
