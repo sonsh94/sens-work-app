@@ -83,3 +83,12 @@ GitHub 호스팅 러너의 [연결 시험](https://github.com/sonsh94/sens-work-
 
 3. 저장소 관리자가 **Settings → Environments → sworks-production-audit**에서 배포 가능 브랜치를 **Selected branches and tags → Branch → ops/minho-runner-check**로 설정한다. **Environment secrets**에 `SWORKS_AUDIT_SSH_KEY`는 PC의 자동화용 키 파일(`.pub` 없는 파일) 전체를, `SWORKS_SSH_KNOWN_HOSTS`는 위 마지막 명령의 호스트 공개키 한 줄을 넣는다. 개인키는 GitHub Secret 입력란에만 입력한다.
 4. 인증 시험을 다시 실행해 `Authenticated as sworks-audit and confirmed the server command.`를 확인한다. 이후 보존과 배포 권한은 실제 서비스 계정 및 배치 구조를 확인한 다음 별도 명령 또는 전용 배포 계정으로 구성한다. 공개 저장소의 Actions 출력은 접속 상태와 공개 화면 검증에 한정한다. 내부 자료, DB 결과, 설정값은 서버 내부 또는 조직의 비공개 저장소에서 다룬다.
+
+## 2026-12-03 운영 검증 결과
+
+- 민호 전용 PuTTY 키로 `ubuntu` 수동 접속을 확인했다. Codex Cloud에서 운영 SSH 22번 직접 접속은 거부됐다. 운영 시험 명령은 민호가 PuTTY에서 실행했고 Codex가 공개 브라우저 응답을 검증했다. Actions 인증 및 운영 배포 연결은 보류했다.
+- 관리자 권한으로 앱 폴더 전체를 서버 내부 `/var/backups`에 보존하고 압축 파일 목록 검사와 SHA-256 검증을 통과했다. MySQL 백업과 전체 폴더 복원은 별도 검증이 필요하다.
+- 운영 HEAD `db35e07f5e3a4d0fcbc23ba1443186ac7a3ac764`와 GitHub main 사이에 23개 경로 차이가 있었다. 운영 HEAD 기준 추적 파일 변경 203개와 무시 규칙에 해당하지 않는 미추적 파일 3,427개를 확인했다. 상세 목록은 운영 서버의 제한된 백업 디렉터리에 있다. 소스 분류와 GitHub 통합은 후속 작업이다.
+- 운영 백엔드는 `ubuntu`의 PM2 아래에서 `/home/ubuntu/sens-work-app/back/index.js`를 실행한다. 작업 디렉터리는 프로젝트 루트이고 Node는 3001, Nginx는 80과 443을 수신한다. 정적 시험 중에는 재시작하지 않았다.
+- 운영 홈 응답과 `front/index.html`의 원본 해시가 동일함을 확인하고, 해당 파일에 시험 메타 태그 한 줄을 적용했다. 외부 브라우저에서 HTTP 200, S-WORKS 제목, 태그 값 `minho-handover-v1`을 확인했다. 복구 뒤 서버 파일 및 외부 응답의 원본 SHA-256 일치와 외부 브라우저에서 태그 제거를 확인했다. [운영 시험 도구](https://github.com/sonsh94/sens-work-app/blob/d22e34647f6c0130d52f315f2e204a708536b61f/ops/production-smoke.sh)는 이 시험의 원본 해시를 기준으로 동작한다.
+- 인증된 업무 화면, 백엔드 재시작과 복구, DB 접속 및 권한은 미검증이다.
