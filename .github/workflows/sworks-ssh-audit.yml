@@ -1,0 +1,35 @@
+name: S-WORKS production SSH audit
+on:
+  push:
+    branches: [ops/minho-runner-check]
+    paths: [.github/workflows/sworks-ssh-audit.yml]
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment: sworks-production-audit
+    steps:
+      - name: Confirm the dedicated SSH account can run its forced command
+        env:
+          SWORKS_AUDIT_SSH_KEY: ${{ secrets.SWORKS_AUDIT_SSH_KEY }}
+          SWORKS_SSH_KNOWN_HOSTS: ${{ secrets.SWORKS_SSH_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$SWORKS_AUDIT_SSH_KEY" || -z "$SWORKS_SSH_KNOWN_HOSTS" ]]; then
+            echo 'Configure both secrets in the sworks-production-audit environment.'
+            exit 1
+          fi
+          umask 077
+          ssh_files=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_files"' EXIT
+          printf '%s\n' "$SWORKS_AUDIT_SSH_KEY" > "$ssh_files/key"
+          printf '%s\n' "$SWORKS_SSH_KNOWN_HOSTS" > "$ssh_files/known_hosts"
+          unset SWORKS_AUDIT_SSH_KEY SWORKS_SSH_KNOWN_HOSTS
+          identity=$(ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+            -o "UserKnownHostsFile=$ssh_files/known_hosts" -i "$ssh_files/key" \
+            sworks-audit@13.125.122.202 /usr/bin/id -un)
+          [[ "$identity" == sworks-audit ]]
+          echo 'Authenticated as sworks-audit and confirmed the server command.'
