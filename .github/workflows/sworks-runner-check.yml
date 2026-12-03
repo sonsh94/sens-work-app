@@ -1,0 +1,21 @@
+name: S-WORKS runner reachability
+on:
+  push:
+    branches: [ops/minho-runner-check]
+    paths: [.github/workflows/sworks-runner-check.yml]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check SSH and public homepage reachability
+        shell: bash
+        run: |
+          set +e
+          timeout 8 bash -c 'exec 3<>/dev/tcp/13.125.122.202/22'
+          ssh_status=$?
+          printf 'SSH TCP status: %s\n' "$ssh_status"
+          http_code=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' http://13.125.122.202/)
+          printf 'Public HTTP status: %s\n' "$http_code"
+          [[ "$ssh_status" == 0 && "$http_code" == 200 ]]
