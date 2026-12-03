@@ -62,3 +62,24 @@ mysql --protocol=SOCKET -u sworks_minho_ro -p work_log_db \
 기본은 필요한 테이블의 SELECT 권한이다. DBA가 실제 테이블과 계정의 호스트 조건을 확인한 후, 예를 들어 조회 범위에 `wl_event`가 포함되면 `GRANT SELECT ON work_log_db.wl_event TO 'sworks_minho_ro'@'localhost';`를 부여한다. 별도 변경 계정에 보정 대상의 UPDATE(필요 시 INSERT 또는 DELETE)와 해당 마이그레이션에 필요한 ALTER, CREATE, INDEX 등의 권한만 기간을 정해 부여한다. 권한은 `SHOW GRANTS`와 승인된 테스트 대상에서 확인한다.
 
 데이터 보정은 동일 조건으로 대상 키와 행 수를 먼저 확인하고, 복구에 필요한 이전 값 또는 DBA 백업을 비공개로 저장한다. InnoDB DML은 트랜잭션에서 시행하고 변경 건수와 결과 검증 뒤 커밋한다. DDL의 암묵적 커밋을 고려해 복제 환경에서 복구를 시험하고 마이그레이션별 복구 SQL 또는 복원 계획을 준비한다. 백업은 DBA가 실제 엔진과 객체 유형에 맞게 수행하고 격리된 DB에서 복원을 시험한다. 운영 DB 조회, 변경, 백업, 복원은 아직 실증 전이다.
+
+## Actions에서 운영 접속 개통
+
+GitHub 호스팅 러너의 [연결 시험](https://github.com/sonsh94/sens-work-app/actions/runs/47035043067)에서 운영 IP의 SSH 22번 TCP 연결과 공개 홈 HTTP 200을 확인했다. 다음 단계는 [전용 계정 인증 시험](https://github.com/sonsh94/sens-work-app/actions/runs/47035151104)이다. 이 단계에서 허용하는 명령은 `/usr/bin/id -un` 하나다.
+
+1. 민호 PC의 PowerShell에서 `ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\sworks-actions-audit" -C "sworks-actions-audit"`를 실행한다. 이 자동화 전용 키는 무인 실행을 위해 암호 문구 입력에서 Enter를 두 번 누른다. 생성된 `.pub`만 운영 관리자에게 전달한다. 민호가 직접 PuTTY에서 사용할 키는 PuTTYgen에서 별도로 생성해 암호가 설정된 개인키로 보관하고, SSH 공개키만 운영 관리자에게 등록한다.
+2. 기존 관리자가 신뢰된 운영 세션에서 `sworks-audit` 전용 계정을 생성한다. 계정이 이미 있다면 용도를 확인하기 전 아래 등록을 진행하지 않는다. sudo, DB, 앱 파일 쓰기 권한은 이 인증 시험에 필요하지 않다.
+
+   ```sh
+   sudo adduser --disabled-password --gecos "" sworks-audit
+   sudo install -d -m 700 -o sworks-audit -g sworks-audit /home/sworks-audit/.ssh
+   read -r audit_pub  # 전달받은 ssh-ed25519 공개키 한 줄을 붙여넣는다
+   printf 'restrict,command="/usr/bin/id -un" %s\n' "$audit_pub" |
+     sudo tee -a /home/sworks-audit/.ssh/authorized_keys >/dev/null
+   sudo chown sworks-audit:sworks-audit /home/sworks-audit/.ssh/authorized_keys
+   sudo chmod 600 /home/sworks-audit/.ssh/authorized_keys
+   sudo awk '{print "13.125.122.202", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+3. 저장소 관리자가 **Settings → Environments → sworks-production-audit**에서 배포 가능 브랜치를 **Selected branches and tags → Branch → ops/minho-runner-check**로 설정한다. **Environment secrets**에 `SWORKS_AUDIT_SSH_KEY`는 PC의 자동화용 키 파일(`.pub` 없는 파일) 전체를, `SWORKS_SSH_KNOWN_HOSTS`는 위 마지막 명령의 호스트 공개키 한 줄을 넣는다. 개인키는 GitHub Secret 입력란에만 입력한다.
+4. 인증 시험을 다시 실행해 `Authenticated as sworks-audit and confirmed the server command.`를 확인한다. 이후 보존과 배포 권한은 실제 서비스 계정 및 배치 구조를 확인한 다음 별도 명령 또는 전용 배포 계정으로 구성한다. 공개 저장소의 Actions 출력은 접속 상태와 공개 화면 검증에 한정한다. 내부 자료, DB 결과, 설정값은 서버 내부 또는 조직의 비공개 저장소에서 다룬다.
