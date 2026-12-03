@@ -4,7 +4,16 @@ umask 077
 
 file=/home/ubuntu/sens-work-app/front/index.html
 baseline=aea990f0802a2a820b7592e5290aa05053e3d9b1281b89fdbf5b7c2e55764eea
-test -f "$file" && test ! -L "$file"
+if [[ ! -f "$file" || -L "$file" ]]; then
+  echo 'Expected a regular production home file.' >&2
+  exit 1
+fi
+backup_root="$HOME/sworks-smoke-backups"
+if [[ ! -e "$backup_root" ]]; then
+  mkdir -m 700 -- "$backup_root"
+fi
+[[ -d "$backup_root" && ! -L "$backup_root" && -O "$backup_root" ]]
+[[ $(stat -c %a -- "$backup_root") == 700 ]]
 stage=$(mktemp "$(dirname "$file")/.sworks-smoke.XXXXXXXX")
 trap 'rm -f -- "$stage"' EXIT
 
@@ -18,7 +27,7 @@ fetch_home() {
 case "${1:-}" in
   apply)
     check_hash "$baseline" "$file"
-    backup=$(mktemp -d /var/backups/sworks-smoke.XXXXXXXX)
+    backup=$(mktemp -d "$backup_root/sworks-smoke.XXXXXXXX")
     cp -a -- "$file" "$backup/index.html"
     check_hash "$baseline" "$backup/index.html"
     cp -a -- "$backup/index.html" "$stage"
@@ -47,7 +56,8 @@ PY
     ;;
   rollback)
     backup=${2:-}
-    [[ "$backup" =~ ^/var/backups/sworks-smoke\.[A-Za-z0-9]{8}$ && -d "$backup" && ! -L "$backup" ]]
+    [[ "${backup%/*}" == "$backup_root" && -d "$backup" && ! -L "$backup" && -O "$backup" ]]
+    [[ "${backup##*/}" =~ ^sworks-smoke\.[A-Za-z0-9]{8}$ ]]
     check_hash "$baseline" "$backup/index.html"
     check_hash "$(cat "$backup/applied.sha256")" "$file"
     cp -a -- "$backup/index.html" "$stage"
