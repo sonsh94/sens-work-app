@@ -1,0 +1,22 @@
+:root { color: #14223a; background: #f7f9fb; font: 16px Inter, "Noto Sans KR", "Malgun Gothic", sans-serif; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+header { padding: 1.25rem clamp(1rem, 5vw, 4rem); border-bottom: 1px solid #dfe5eb; background: white; }
+header a { color: inherit; font-size: 1.4rem; font-weight: 800; text-decoration: none; }
+main { max-width: 1280px; margin: 0 auto; padding: 2.5rem clamp(1rem, 4vw, 3rem); }
+.page-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+h1 { margin: 0; font-size: clamp(1.5rem, 4vw, 2.25rem); }
+p { color: #546176; }
+.table-wrap { overflow-x: auto; background: white; border: 1px solid #dfe5eb; border-radius: 12px; }
+table { border-collapse: collapse; width: 100%; min-width: 760px; text-align: left; }
+th, td { padding: .9rem 1rem; border-bottom: 1px solid #dfe5eb; vertical-align: middle; }
+thead { background: #edf5f5; }
+tbody tr:last-child td { border-bottom: 0; }
+button, select { min-height: 2.5rem; padding: .4rem .65rem; border: 1px solid #b6c4cf; border-radius: 7px; background: white; color: inherit; font: inherit; }
+button { cursor: pointer; font-weight: 600; }
+button:disabled { cursor: default; opacity: .65; }
+.assignment { display: flex; gap: .4rem; }
+.assignment select { max-width: 12rem; }
+.assignment button { background: #087772; border-color: #087772; color: white; }
+:focus-visible { outline: 3px solid #148c87; outline-offset: 2px; }

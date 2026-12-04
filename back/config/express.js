@@ -54,6 +54,7 @@ module.exports = function () {
   });
 
   /* 라우트 설정 */
+  require("../src/routes/myworksHwaseongDispatchRoute")(app, { pool, verify: jwtMiddleware });
   require("../src/routes/indexRoute")(app);
   require("../src/routes/supraMaintenanceRoute")(app);
   require("../src/routes/supraxpMaintenanceRoute")(app);

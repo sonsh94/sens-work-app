@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>화성 MyWorks 작업 배정 · S-WORKS</title>
+  <link rel="stylesheet" href="./css/myworks-hwaseong-dispatch.css">
+  <script defer src="./js/myworks-hwaseong-dispatch.js"></script>
+</head>
+<body>
+  <header><a href="./index.html">S-WORKS</a></header>
+  <main>
+    <p id="message" role="status" aria-live="polite">접근 권한과 작업을 확인하는 중입니다.</p>
+    <a id="signin" href="./signin.html" hidden>로그인</a>
+    <section id="board" hidden>
+      <div class="page-heading">
+        <div>
+          <h1>화성 MyWorks 작업 배정</h1>
+          <p id="date"></p>
+        </div>
+        <button id="reload" type="button">새로고침</button>
+      </div>
+      <p id="summary"></p>
+      <div class="table-wrap">
+        <table aria-label="오늘 화성 MyWorks 작업">
+          <thead><tr><th scope="col">작업 번호</th><th scope="col">라인 / 설비</th><th scope="col">작업 내용</th><th scope="col">상태</th><th scope="col">작업자 배정</th></tr></thead>
+          <tbody id="tasks"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
