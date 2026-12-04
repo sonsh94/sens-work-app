@@ -57,13 +57,15 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
       return res.status(403).json({ message: '이 페이지에 접근할 권한이 없습니다.' });
     }
     try {
-      const [rows] = await pool.query('SELECT userID, site FROM Users WHERE userIdx = ? AND status = ?', [userIdx, 'A']);
+      const [rows] = await pool.query('SELECT userID, site, `group` FROM Users WHERE userIdx = ? AND status = ?', [userIdx, 'A']);
       const [user] = rows;
       const isOwner = user?.userID === owner;
-      if (!user || (!isOwner && !isHwaseong(user.site))) {
-        return res.status(403).json({ message: '화성 작업자 계정만 신청할 수 있습니다.' });
+      const eligible = String(user?.group ?? '').trim().toUpperCase() === 'PEE1' &&
+        String(user?.site ?? '').trim().toUpperCase() === 'HS';
+      if (!eligible) {
+        return res.status(403).json({ message: 'PEE1 그룹의 HS 사이트 계정만 이용할 수 있습니다.' });
       }
-      req.hwaseongParticipant = { id: asId(userIdx), isOwner, canApply: isHwaseong(user.site) };
+      req.hwaseongParticipant = { id: asId(userIdx), isOwner };
       next();
     } catch {
       res.status(503).json({ message: '접근 권한을 확인할 수 없습니다.' });
@@ -79,11 +81,13 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
     }
   };
 
+  app.get(`${api}/access`, requireHeader, verify, requireParticipant, (_req, res) => res.status(204).end());
+
   app.get(api, requireHeader, verify, requireParticipant, async (req, res) => {
     const date = today();
     const tasks = await getTasks(req, res, date);
     if (!tasks) return;
-    const { id, isOwner, canApply } = req.hwaseongParticipant;
+    const { id, isOwner } = req.hwaseongParticipant;
     try {
       const [mine] = await pool.query(
         'SELECT CAST(myworks_id AS CHAR) AS taskId FROM myworks_hwaseong_interest WHERE planned_date = ? AND user_idx = ?',
@@ -107,7 +111,7 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
         }
       }
       res.json({
-        date, canApply, isOwner,
+        date, canApply: true, isOwner,
         tasks: tasks.map(task => ({
           ...task,
           interested: selected.has(task.id),
@@ -120,8 +124,7 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
   });
 
   app.put(`${api}/:taskId`, requireHeader, verify, requireParticipant, async (req, res) => {
-    const { id, canApply } = req.hwaseongParticipant;
-    if (!canApply) return res.status(403).json({ message: '화성 작업자 계정만 신청할 수 있습니다.' });
+    const { id } = req.hwaseongParticipant;
     const date = today();
     const { taskId } = req.params;
     const { interested, date: pageDate } = req.body ?? {};

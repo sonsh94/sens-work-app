@@ -15,16 +15,17 @@ test('Hwaseong workers can change only their own interest and only the owner see
   const writes = [];
   const date = '2026-12-04';
   const app = {
-    get: (_, ...handlers) => { routes.GET = handlers; },
+    get: (path, ...handlers) => { routes[path.endsWith("/access") ? "ACCESS" : "GET"] = handlers; },
     put: (_, ...handlers) => { routes.PUT = handlers; },
   };
   const pool = {
     async query(sql, params) {
       if (sql.startsWith('SELECT userID')) {
         const users = {
-          1: { userID: 'owner-fixture', site: '평택' },
-          2: { userID: 'worker-fixture', site: 'HS' },
-          3: { userID: 'other-fixture', site: '평택' },
+          1: { userID: 'owner-fixture', site: 'HS', group: 'PEE1' },
+          2: { userID: 'worker-fixture', site: 'HS', group: 'PEE1' },
+          3: { userID: 'other-site', site: 'PT', group: 'PEE1' },
+          5: { userID: 'other-group', site: 'HS', group: 'PEE2' },
         };
         return [users[params[0]] ? [users[params[0]]] : []];
       }
@@ -62,6 +63,7 @@ test('Hwaseong workers can change only their own interest and only the owner see
     const res = {
       code: 200,
       set() {},
+      end() {},
       status(code) { this.code = code; return this; },
       json(payload) { this.payload = payload; },
     };
@@ -73,15 +75,16 @@ test('Hwaseong workers can change only their own interest and only the owner see
     await run(0);
     return res;
   }
-  for (const token of [undefined, 'invalid', '3', '4']) {
+  for (const token of [undefined, 'invalid', '3', '4', '5']) {
+    assert.equal((await send('ACCESS', token)).code, 403);
     assert.equal((await send('GET', token)).code, 403);
     assert.equal((await send('PUT', token, { date, interested: true })).code, 403);
   }
+  assert.equal((await send('ACCESS', '2')).code, 204);
   assert.equal(fetch.mock.callCount(), 0);
   const ownerView = (await send('GET', '1')).payload;
-  assert.equal(ownerView.canApply, false);
+  assert.equal(ownerView.canApply, true);
   assert.deepEqual(ownerView.tasks[0].applicants, [{ name: 'Worker', team: 'Team' }]);
-  assert.equal((await send('PUT', '1', { date, interested: true })).code, 403);
   const workerView = (await send('GET', '2')).payload;
   assert.equal(workerView.canApply, true);
   assert.deepEqual(workerView.tasks.map(row => [row.id, row.interested]), [['a1', true]]);
