@@ -27,7 +27,9 @@ async function todayTasks(date, token) {
   const tasks = [];
   const ids = new Set();
   for (const row of report.details) {
-    if (row?.planned_date !== date || !isHwaseong(row.site)) continue;
+    if (row?.planned_date !== date || !isHwaseong(row.site_code || row.site)) continue;
+    if (!Object.hasOwn(row, 'division')) throw new Error('MyWorks report omits division');
+    if (String(row.division ?? '').trim().toUpperCase() !== 'DS') continue;
     const id = asId(row.id);
     if (!validTask(id) || ids.has(id)) throw new Error('Invalid MyWorks task identifier');
     ids.add(id);
