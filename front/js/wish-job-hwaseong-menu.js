@@ -17,7 +17,7 @@
       link.className = 'tile app';
       link.href = './myworks-hwaseong-dispatch.html';
       const label = document.createElement('span');
-      label.textContent = 'wish job 화성';
+      label.textContent = 'Wish Job 화성';
       link.append(label);
       grid.append(link);
     } catch {
