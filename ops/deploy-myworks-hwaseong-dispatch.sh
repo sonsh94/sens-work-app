@@ -87,8 +87,11 @@ case "${1:-}" in
     fi
     printf '\nSWORKS_HWASEONG_OWNER_USER_ID=%s\n' "$owner" >> "$backup/env.next"
     SWORKS_VERIFY_OWNER="$owner" timeout 10 node >"$backup/db-check.log" 2>&1 <<'JS' || {
-require('dotenv').config();
-const { pool } = require('./back/config/database');
+const { createRequire } = require('node:module');
+const { resolve } = require('node:path');
+const requireBackend = createRequire(resolve('back/index.js'));
+requireBackend('dotenv').config();
+const { pool } = requireBackend('./config/database');
 (async () => {
   try {
     const [rows] = await pool.query("SELECT userIdx FROM Users WHERE BINARY userID = ? AND status = 'A'", [process.env.SWORKS_VERIFY_OWNER]);
@@ -102,7 +105,8 @@ const { pool } = require('./back/config/database');
   process.exitCode = 1;
 });
 JS
-      echo 'Preflight stopped: the app database account could not verify the active owner or read the assignment table.' >&2
+      echo 'Preflight stopped: app database verification failed.' >&2
+      grep -oE 'ER_[A-Z0-9_]+|ECONNREFUSED|ETIMEDOUT|MODULE_NOT_FOUND|Owner not found' "$backup/db-check.log" | sort -u >&2 || true
       exit 1
     }
     python3 - "$backup/express.next" <<'PY'
