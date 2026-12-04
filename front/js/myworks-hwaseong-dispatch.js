@@ -6,6 +6,9 @@ const board = document.querySelector('#board');
 const message = document.querySelector('#message');
 const list = document.querySelector('#tasks');
 const refresh = document.querySelector('#reload');
+const applicantRefreshMs = 10000;
+let applicantCells = new Map();
+let refreshingApplicants = false;
 const requestTime = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -31,6 +34,33 @@ async function request(url, options = {}) {
     throw new Error(result.message || '요청을 처리하지 못했습니다.');
   }
   return result;
+}
+
+function displayApplicants(applicants) {
+  return applicants.map(({ name }) => name).join('\n') || '-';
+}
+
+async function refreshApplicants() {
+  if (document.hidden || board.hidden || refreshingApplicants || !applicantCells.size) return;
+  const currentCells = applicantCells;
+  refreshingApplicants = true;
+  try {
+    const { tasks, isOwner } = await request(endpoint, { signal: AbortSignal.timeout(15000) });
+    if (applicantCells !== currentCells || board.hidden) return;
+    if (!isOwner) {
+      await load();
+      return;
+    }
+    const applicantsByTask = new Map(tasks.map(task => [task.id, task.applicants]));
+    for (const [id, cell] of currentCells) {
+      const text = displayApplicants(applicantsByTask.get(id) ?? []);
+      if (cell.textContent !== text) cell.textContent = text;
+    }
+  } catch (error) {
+    if (board.hidden && applicantCells === currentCells) showMessage(error.message);
+  } finally {
+    refreshingApplicants = false;
+  }
 }
 
 function renderRow(task, date, canApply, isOwner, updateCount) {
@@ -70,16 +100,17 @@ function renderRow(task, date, canApply, isOwner, updateCount) {
     row.insertCell().append(label);
   }
   if (isOwner) {
-    const names = task.applicants.map(({ name }) => name);
     const applicants = row.insertCell();
     applicants.style.whiteSpace = 'pre';
-    applicants.textContent = names.join('\n') || '-';
+    applicants.textContent = displayApplicants(task.applicants);
+    applicantCells.set(task.id, applicants);
   }
   return row;
 }
 
 async function load() {
   refresh.disabled = true;
+  applicantCells = new Map();
   board.hidden = true;
   list.replaceChildren();
   showMessage('오늘 작업을 불러오는 중입니다.');
@@ -111,6 +142,8 @@ async function load() {
 
 if (auth) {
   refresh.addEventListener('click', load);
+  window.setInterval(refreshApplicants, applicantRefreshMs);
+  document.addEventListener('visibilitychange', refreshApplicants);
   load();
 } else {
   showMessage('로그인이 필요합니다.');
