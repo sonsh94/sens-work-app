@@ -49,9 +49,11 @@ test('Hwaseong workers can change only their own interest and only the owner see
     return {
       ok: true,
       json: async () => ({
-        sites: [{ site: 'HS', total: 2 }],
+        sites: [{ site: 'HS', total: 4 }],
         details: [
-          { id: 'a1', planned_date: date, site: 'HS', issue: 'Repair' },
+          { id: 'a1', planned_date: date, site: 'HS', equipment_name: 'SUPRA N', issue: 'INTEGER 비교' },
+          { id: 'a4', planned_date: date, site: 'HS', equipment_name: 'INTEGER200' },
+          { id: 'a5', planned_date: date, site: 'HS', equipment_name: '인티저 2호기' },
           { id: 'a2', planned_date: '2026-12-03', site: '화성' },
           { id: 'a3', planned_date: date, site: '평택' },
         ],
@@ -89,7 +91,9 @@ test('Hwaseong workers can change only their own interest and only the owner see
   assert.equal(workerView.canApply, true);
   assert.deepEqual(workerView.tasks.map(row => [row.id, row.interested]), [['a1', true]]);
   assert.equal('applicants' in workerView.tasks[0], false);
-  assert.equal((await send('PUT', '2', { date, interested: true }, 'a3')).code, 404);
+  for (const excluded of ['a3', 'a4', 'a5']) {
+    assert.equal((await send('PUT', '2', { date, interested: true }, excluded)).code, 404);
+  }
   assert.equal((await send('PUT', '2', { date: '2026-12-03', interested: true })).code, 409);
   assert.equal((await send('PUT', '2', { date, workerId: '1' })).code, 400);
   assert.equal((await send('PUT', '2', { date, interested: true, workerId: '1' })).payload.interested, true);

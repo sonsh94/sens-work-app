@@ -7,6 +7,7 @@ const validTask = value => /^[a-zA-Z0-9_:.\-]{1,191}$/.test(value);
 const validUserId = value => /^[1-9][0-9]{0,19}$/.test(value);
 const dateInKorea = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format();
 const isHwaseong = site => hwaseong.includes(String(site ?? '').trim().toLowerCase());
+const isIntegerEquipment = name => /(?:^|[^a-z0-9])integer(?=$|[^a-z])|인티저/i.test(String(name ?? '').normalize('NFKC'));
 
 async function todayTasks(date, token) {
   const query = new URLSearchParams({ month: date.slice(0, 7), include_today: '1' });
@@ -27,7 +28,7 @@ async function todayTasks(date, token) {
   const tasks = [];
   const ids = new Set();
   for (const row of report.details) {
-    if (row?.planned_date !== date || !isHwaseong(row.site)) continue;
+    if (row?.planned_date !== date || !isHwaseong(row.site) || isIntegerEquipment(row.equipment_name)) continue;
     const id = asId(row.id);
     if (!validTask(id) || ids.has(id)) throw new Error('Invalid MyWorks task identifier');
     ids.add(id);
