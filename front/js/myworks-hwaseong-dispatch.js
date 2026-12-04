@@ -71,7 +71,7 @@ function renderRow(task, date, canApply, isOwner, updateCount) {
   }
   if (isOwner) {
     const names = task.applicants.map(({ name }) => name);
-    row.insertCell().textContent = names.join(', ') || '신청 없음';
+    row.insertCell().textContent = names.join(', ') || '-';
   }
   return row;
 }
