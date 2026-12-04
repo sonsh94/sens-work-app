@@ -67,13 +67,14 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
     try {
       const [rows] = await pool.query('SELECT userID, site, `group` FROM Users WHERE userIdx = ? AND status = ?', [userIdx, 'A']);
       const [user] = rows;
-      const isOwner = user?.userID === owner;
+      const applicantViewers = (process.env.SWORKS_HWASEONG_APPLICANT_VIEWER_IDS || '').split(',').map(value => value.trim());
+      const canViewApplicants = user?.userID === owner || applicantViewers.includes(asId(userIdx));
       const eligible = String(user?.group ?? '').trim().toUpperCase() === 'PEE1' &&
         String(user?.site ?? '').trim().toUpperCase() === 'HS';
       if (!eligible) {
         return res.status(403).json({ message: 'PEE1 그룹의 HS 사이트 계정만 이용할 수 있습니다.' });
       }
-      req.hwaseongParticipant = { id: asId(userIdx), isOwner };
+      req.hwaseongParticipant = { id: asId(userIdx), canViewApplicants };
       next();
     } catch {
       res.status(503).json({ message: '접근 권한을 확인할 수 없습니다.' });
@@ -95,7 +96,7 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
     const date = today();
     const tasks = await getTasks(req, res, date);
     if (!tasks) return;
-    const { id, isOwner } = req.hwaseongParticipant;
+    const { id, canViewApplicants } = req.hwaseongParticipant;
     try {
       const [mine] = await pool.query(
         'SELECT CAST(myworks_id AS CHAR) AS taskId FROM myworks_hwaseong_interest WHERE planned_date = ? AND user_idx = ?',
@@ -103,7 +104,7 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
       );
       const selected = new Set(mine.map(row => row.taskId));
       const applicants = new Map();
-      if (isOwner) {
+      if (canViewApplicants) {
         const [rows] = await pool.query(
           `SELECT CAST(interest.myworks_id AS CHAR) AS taskId,
                   Users.nickname AS name, Users.\`group\` AS team
@@ -119,11 +120,11 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
         }
       }
       res.json({
-        date, canApply: true, isOwner,
+        date, canApply: true, isOwner: canViewApplicants,
         tasks: tasks.map(task => ({
           ...task,
           interested: selected.has(task.id),
-          ...(isOwner ? { applicants: applicants.get(task.id) ?? [] } : {}),
+          ...(canViewApplicants ? { applicants: applicants.get(task.id) ?? [] } : {}),
         })),
       });
     } catch {

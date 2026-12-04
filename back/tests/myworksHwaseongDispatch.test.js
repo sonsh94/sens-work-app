@@ -4,13 +4,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const register = require('../src/routes/myworksHwaseongDispatchRoute');
 
-test('Hwaseong workers can change only their own interest and only the owner sees applicants', async t => {
+test('Hwaseong workers can change only their own interest and only authorized accounts see applicants', async t => {
   const originalOwner = process.env.SWORKS_HWASEONG_OWNER_USER_ID;
+  const originalViewers = process.env.SWORKS_HWASEONG_APPLICANT_VIEWER_IDS;
   t.after(() => {
+    if (originalViewers === undefined) delete process.env.SWORKS_HWASEONG_APPLICANT_VIEWER_IDS;
+    else process.env.SWORKS_HWASEONG_APPLICANT_VIEWER_IDS = originalViewers;
     if (originalOwner === undefined) delete process.env.SWORKS_HWASEONG_OWNER_USER_ID;
     else process.env.SWORKS_HWASEONG_OWNER_USER_ID = originalOwner;
   });
   process.env.SWORKS_HWASEONG_OWNER_USER_ID = 'owner-fixture';
+  process.env.SWORKS_HWASEONG_APPLICANT_VIEWER_IDS = '3, 6';
   const routes = {};
   const writes = [];
   const date = '2026-12-04';
@@ -25,6 +29,7 @@ test('Hwaseong workers can change only their own interest and only the owner see
           1: { userID: 'owner-fixture', site: 'HS', group: 'PEE1' },
           2: { userID: 'worker-fixture', site: 'HS', group: 'PEE1' },
           3: { userID: 'other-site', site: 'PT', group: 'PEE1' },
+          6: { userID: 'viewer-fixture', site: 'HS', group: 'PEE1' },
           5: { userID: 'other-group', site: 'HS', group: 'PEE2' },
         };
         return [users[params[0]] ? [users[params[0]]] : []];
@@ -94,6 +99,9 @@ test('Hwaseong workers can change only their own interest and only the owner see
   assert.equal(workerView.canApply, true);
   assert.deepEqual(workerView.tasks.map(row => [row.id, row.interested]), [['a7', false], ['a1', true], ['a8', false]]);
   assert.equal('applicants' in workerView.tasks[0], false);
+  const delegatedView = (await send('GET', '6')).payload;
+  assert.equal(delegatedView.isOwner, true);
+  assert.deepEqual(delegatedView.tasks.find(row => row.id === 'a1').applicants, [{ name: 'Worker', team: 'Team' }]);
   assert.deepEqual(workerView.tasks.map(row => row.requestedAt), [
     Date.parse('2026-12-04T15:20:00+09:00'),
     Date.parse('2026-12-04T13:15:00+09:00'),
