@@ -70,8 +70,8 @@ function renderRow(task, date, canApply, isOwner, updateCount) {
     row.insertCell().append(label);
   }
   if (isOwner) {
-    const names = task.applicants.map(({ name, team }) => [name, team].filter(Boolean).join(' · '));
-    row.insertCell().textContent = names.length ? `${names.length}명 · ${names.join(', ')}` : '신청 없음';
+    const names = task.applicants.map(({ name }) => name);
+    row.insertCell().textContent = names.join(', ') || '신청 없음';
   }
   return row;
 }
