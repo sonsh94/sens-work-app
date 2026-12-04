@@ -71,7 +71,9 @@ function renderRow(task, date, canApply, isOwner, updateCount) {
   }
   if (isOwner) {
     const names = task.applicants.map(({ name }) => name);
-    row.insertCell().textContent = names.join(', ') || '-';
+    const applicants = row.insertCell();
+    applicants.style.whiteSpace = 'pre';
+    applicants.textContent = names.join('\n') || '-';
   }
   return row;
 }
