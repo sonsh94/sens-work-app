@@ -4,7 +4,7 @@ const api = '/api/myworks-hwaseong-dispatch';
 const hwaseong = ['화성', 'hs', 'hwaseong'];
 const asId = value => String(value ?? '');
 const validTask = value => /^[a-zA-Z0-9_:.\-]{1,191}$/.test(value);
-const validWorker = value => /^[1-9][0-9]{0,19}$/.test(value);
+const validUserId = value => /^[1-9][0-9]{0,19}$/.test(value);
 const dateInKorea = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format();
 const isHwaseong = site => hwaseong.includes(String(site ?? '').trim().toLowerCase());
 
@@ -50,17 +50,20 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
     next();
   };
 
-  const ownerOnly = async (req, res, next) => {
+  const requireParticipant = async (req, res, next) => {
     const owner = process.env.SWORKS_HWASEONG_OWNER_USER_ID;
     const userIdx = req.verifiedToken?.userIdx;
-    if (!owner || !validWorker(asId(userIdx))) {
+    if (!owner || !validUserId(asId(userIdx))) {
       return res.status(403).json({ message: '이 페이지에 접근할 권한이 없습니다.' });
     }
     try {
-      const [rows] = await pool.query('SELECT userID FROM Users WHERE userIdx = ? AND status = ?', [userIdx, 'A']);
-      if (rows.length !== 1 || rows[0].userID !== owner) {
-        return res.status(403).json({ message: '이 페이지에 접근할 권한이 없습니다.' });
+      const [rows] = await pool.query('SELECT userID, site FROM Users WHERE userIdx = ? AND status = ?', [userIdx, 'A']);
+      const [user] = rows;
+      const isOwner = user?.userID === owner;
+      if (!user || (!isOwner && !isHwaseong(user.site))) {
+        return res.status(403).json({ message: '화성 작업자 계정만 신청할 수 있습니다.' });
       }
+      req.hwaseongParticipant = { id: asId(userIdx), isOwner, canApply: isHwaseong(user.site) };
       next();
     } catch {
       res.status(503).json({ message: '접근 권한을 확인할 수 없습니다.' });
@@ -76,28 +79,54 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
     }
   };
 
-  app.get(api, requireHeader, verify, ownerOnly, async (req, res) => {
+  app.get(api, requireHeader, verify, requireParticipant, async (req, res) => {
     const date = today();
     const tasks = await getTasks(req, res, date);
     if (!tasks) return;
+    const { id, isOwner, canApply } = req.hwaseongParticipant;
     try {
-      const [[workers], [assignments]] = await Promise.all([
-        pool.query('SELECT CAST(userIdx AS CHAR) AS id, nickname AS name, \`group\` AS team FROM Users WHERE status = ? AND LOWER(TRIM(site)) IN (?) ORDER BY nickname, userIdx', ['A', hwaseong]),
-        pool.query('SELECT CAST(myworks_id AS CHAR) AS taskId, CAST(worker_user_idx AS CHAR) AS workerId FROM myworks_hwaseong_assignment WHERE planned_date = ?', [date]),
-      ]);
-      const byTask = new Map(assignments.map(row => [row.taskId, row.workerId]));
-      res.json({ date, workers, tasks: tasks.map(task => ({ ...task, workerId: byTask.get(task.id) ?? null })) });
+      const [mine] = await pool.query(
+        'SELECT CAST(myworks_id AS CHAR) AS taskId FROM myworks_hwaseong_interest WHERE planned_date = ? AND user_idx = ?',
+        [date, id],
+      );
+      const selected = new Set(mine.map(row => row.taskId));
+      const applicants = new Map();
+      if (isOwner) {
+        const [rows] = await pool.query(
+          `SELECT CAST(interest.myworks_id AS CHAR) AS taskId,
+                  Users.nickname AS name, Users.\`group\` AS team
+             FROM myworks_hwaseong_interest AS interest
+             LEFT JOIN Users ON Users.userIdx = interest.user_idx
+            WHERE interest.planned_date = ?
+            ORDER BY Users.nickname, interest.user_idx`,
+          [date],
+        );
+        for (const { taskId, name, team } of rows) {
+          if (!applicants.has(taskId)) applicants.set(taskId, []);
+          applicants.get(taskId).push({ name: name || '이름 확인 불가', team });
+        }
+      }
+      res.json({
+        date, canApply, isOwner,
+        tasks: tasks.map(task => ({
+          ...task,
+          interested: selected.has(task.id),
+          ...(isOwner ? { applicants: applicants.get(task.id) ?? [] } : {}),
+        })),
+      });
     } catch {
-      res.status(503).json({ message: '작업자와 배정 내역을 불러올 수 없습니다.' });
+      res.status(503).json({ message: '참여 신청 내역을 불러올 수 없습니다.' });
     }
   });
 
-  app.put(`${api}/:taskId`, requireHeader, verify, ownerOnly, async (req, res) => {
+  app.put(`${api}/:taskId`, requireHeader, verify, requireParticipant, async (req, res) => {
+    const { id, canApply } = req.hwaseongParticipant;
+    if (!canApply) return res.status(403).json({ message: '화성 작업자 계정만 신청할 수 있습니다.' });
     const date = today();
     const { taskId } = req.params;
-    const { workerId, date: pageDate } = req.body ?? {};
-    if (!validTask(taskId) || (workerId !== null && (typeof workerId !== 'string' || !validWorker(workerId)))) {
-      return res.status(400).json({ message: '작업 번호 또는 작업자가 올바르지 않습니다.' });
+    const { interested, date: pageDate } = req.body ?? {};
+    if (!validTask(taskId) || typeof interested !== 'boolean') {
+      return res.status(400).json({ message: '작업 번호 또는 참여 신청 상태가 올바르지 않습니다.' });
     }
     if (pageDate !== date) return res.status(409).json({ message: '날짜가 변경됐습니다. 새로고침해 주세요.' });
     const tasks = await getTasks(req, res, date);
@@ -106,20 +135,21 @@ module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = 
       return res.status(404).json({ message: '오늘 화성 작업에서 이 항목을 찾을 수 없습니다.' });
     }
     try {
-      if (workerId === null) {
-        await pool.query('DELETE FROM myworks_hwaseong_assignment WHERE planned_date = ? AND myworks_id = ?', [date, taskId]);
-      } else {
-        const [result] = await pool.query(
-          `INSERT INTO myworks_hwaseong_assignment (planned_date, myworks_id, worker_user_idx, updated_by)
-           SELECT ?, ?, userIdx, ? FROM Users WHERE userIdx = ? AND status = 'A' AND LOWER(TRIM(site)) IN (?)
-           ON DUPLICATE KEY UPDATE worker_user_idx = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP`,
-          [date, taskId, req.verifiedToken.userIdx, workerId, hwaseong, workerId, req.verifiedToken.userIdx],
+      if (interested) {
+        await pool.query(
+          `INSERT INTO myworks_hwaseong_interest (planned_date, myworks_id, user_idx)
+           VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE user_idx = user_idx`,
+          [date, taskId, id],
         );
-        if (!result.affectedRows) return res.status(400).json({ message: '배정할 수 있는 화성 작업자가 아닙니다.' });
+      } else {
+        await pool.query(
+          'DELETE FROM myworks_hwaseong_interest WHERE planned_date = ? AND myworks_id = ? AND user_idx = ?',
+          [date, taskId, id],
+        );
       }
-      res.json({ taskId, workerId });
+      res.json({ taskId, interested });
     } catch {
-      res.status(503).json({ message: '배정을 저장할 수 없습니다.' });
+      res.status(503).json({ message: '참여 신청을 저장할 수 없습니다.' });
     }
   });
 };

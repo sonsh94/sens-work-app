@@ -30,58 +30,46 @@ async function request(url, options = {}) {
   return result;
 }
 
-function renderRow(task, workers, date, updateCount) {
+function renderRow(task, date, canApply, isOwner, updateCount) {
   const row = document.createElement('tr');
   const facility = [task.line, task.equipment].filter(Boolean).join(' / ');
   for (const value of [task.orderNo || task.id, facility, task.issue, labels[task.outcome] || task.outcome]) {
     row.insertCell().textContent = value || '—';
   }
 
-  const cell = row.insertCell();
-  const controls = document.createElement('div');
-  controls.className = 'assignment';
-  const picker = document.createElement('select');
-  picker.setAttribute('aria-label', `${task.orderNo || task.id} 작업자`);
-  picker.add(new Option('미배정', ''));
-  for (const worker of workers) {
-    picker.add(new Option([worker.name, worker.team].filter(Boolean).join(' · '), worker.id));
+  if (canApply) {
+    const label = document.createElement('label');
+    label.className = 'interest';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = task.interested;
+    checkbox.setAttribute('aria-label', `${task.orderNo || task.id} 참여 희망`);
+    checkbox.addEventListener('change', async () => {
+      checkbox.disabled = true;
+      try {
+        const { interested } = await request(`${endpoint}/${encodeURIComponent(task.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ interested: checkbox.checked, date }),
+        });
+        task.interested = interested;
+        if (isOwner) await load();
+        else updateCount();
+        showMessage(interested ? '참여 신청을 저장했습니다.' : '참여 신청을 취소했습니다.');
+      } catch (error) {
+        checkbox.checked = task.interested;
+        showMessage(error.message);
+      } finally {
+        checkbox.disabled = false;
+      }
+    });
+    label.append(checkbox, '참여 희망');
+    row.insertCell().append(label);
   }
-  if (task.workerId && !workers.some(worker => worker.id === task.workerId)) {
-    const inactive = new Option('현재 배정된 작업자 (선택 불가)', task.workerId);
-    inactive.disabled = true;
-    picker.add(inactive);
+  if (isOwner) {
+    const names = task.applicants.map(({ name, team }) => [name, team].filter(Boolean).join(' · '));
+    row.insertCell().textContent = names.length ? `${names.length}명 · ${names.join(', ')}` : '신청 없음';
   }
-  picker.value = task.workerId ?? '';
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.textContent = '저장';
-  button.disabled = true;
-  picker.addEventListener('change', () => {
-    button.disabled = (picker.value || null) === task.workerId;
-  });
-  button.addEventListener('click', async () => {
-    picker.disabled = true;
-    button.disabled = true;
-    refresh.disabled = true;
-    try {
-      const { workerId } = await request(`${endpoint}/${encodeURIComponent(task.id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workerId: picker.value || null, date }),
-      });
-      task.workerId = workerId;
-      updateCount();
-      showMessage(workerId ? '작업자를 저장했습니다.' : '배정을 해제했습니다.');
-    } catch (error) {
-      showMessage(error.message);
-    } finally {
-      picker.disabled = false;
-      button.disabled = (picker.value || null) === task.workerId;
-      refresh.disabled = false;
-    }
-  });
-  controls.append(picker, button);
-  cell.append(controls);
   return row;
 }
 
@@ -91,17 +79,20 @@ async function load() {
   list.replaceChildren();
   showMessage('오늘 작업을 불러오는 중입니다.');
   try {
-    const { date, tasks, workers } = await request(endpoint);
+    const { date, tasks, canApply, isOwner } = await request(endpoint);
     document.querySelector('#date').textContent = `${date} · 한국 시간`;
+    document.querySelector('#apply-heading').hidden = !canApply;
+    document.querySelector('#applicants-heading').hidden = !isOwner;
     const updateCount = () => {
-      const assigned = tasks.filter(task => task.workerId !== null).length;
-      document.querySelector('#summary').textContent = `전체 ${tasks.length}건 · 배정 ${assigned}건 · 미배정 ${tasks.length - assigned}건`;
+      const count = tasks.filter(task => task.interested).length;
+      document.querySelector('#summary').textContent =
+        canApply ? `전체 ${tasks.length}건 · 내 신청 ${count}건` : `전체 ${tasks.length}건`;
     };
     updateCount();
-    for (const task of tasks) list.append(renderRow(task, workers, date, updateCount));
+    for (const task of tasks) list.append(renderRow(task, date, canApply, isOwner, updateCount));
     if (!tasks.length) {
       const cell = list.insertRow().insertCell();
-      cell.colSpan = 5;
+      cell.colSpan = 4 + Number(canApply) + Number(isOwner);
       cell.textContent = 'MyWorks 조회 결과에 오늘 화성 작업이 없습니다.';
     }
     board.hidden = false;

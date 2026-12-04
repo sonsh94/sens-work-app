@@ -16,7 +16,6 @@ tbody tr:last-child td { border-bottom: 0; }
 button, select { min-height: 2.5rem; padding: .4rem .65rem; border: 1px solid #b6c4cf; border-radius: 7px; background: white; color: inherit; font: inherit; }
 button { cursor: pointer; font-weight: 600; }
 button:disabled { cursor: default; opacity: .65; }
-.assignment { display: flex; gap: .4rem; }
-.assignment select { max-width: 12rem; }
-.assignment button { background: #087772; border-color: #087772; color: white; }
+.interest { display: inline-flex; min-height: 2.5rem; gap: .45rem; align-items: center; white-space: nowrap; cursor: pointer; }
+.interest input { width: 1.2rem; height: 1.2rem; accent-color: #087772; }
 :focus-visible { outline: 3px solid #148c87; outline-offset: 2px; }

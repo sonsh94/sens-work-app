@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const register = require('../src/routes/myworksHwaseongDispatchRoute');
 
-test('dispatch restricts reads and writes to the active owner and today’s Hwaseong tasks', async t => {
+test('Hwaseong workers can change only their own interest and only the owner sees applicants', async t => {
   const originalOwner = process.env.SWORKS_HWASEONG_OWNER_USER_ID;
   t.after(() => {
     if (originalOwner === undefined) delete process.env.SWORKS_HWASEONG_OWNER_USER_ID;
@@ -21,12 +21,17 @@ test('dispatch restricts reads and writes to the active owner and today’s Hwas
   const pool = {
     async query(sql, params) {
       if (sql.startsWith('SELECT userID')) {
-        return [[{ userID: params[0] === '1' ? 'owner-fixture' : 'other-fixture' }]];
+        const users = {
+          1: { userID: 'owner-fixture', site: '평택' },
+          2: { userID: 'worker-fixture', site: 'HS' },
+          3: { userID: 'other-fixture', site: '평택' },
+        };
+        return [users[params[0]] ? [users[params[0]]] : []];
       }
-      if (sql.includes('nickname AS name')) return [[{ id: '5', name: 'Worker', team: 'Team' }]];
-      if (sql.startsWith('SELECT CAST(myworks_id')) return [[{ taskId: 'a1', workerId: '5' }]];
+      if (sql.startsWith('SELECT CAST(myworks_id')) return [params[1] === '2' ? [{ taskId: 'a1' }] : []];
+      if (sql.includes('Users.nickname')) return [[{ taskId: 'a1', name: 'Worker', team: 'Team' }]];
       writes.push({ sql, params });
-      return [{ affectedRows: params[3] === '6' ? 0 : 1 }];
+      return [{ affectedRows: 1 }];
     },
   };
   register(app, {
@@ -68,18 +73,23 @@ test('dispatch restricts reads and writes to the active owner and today’s Hwas
     await run(0);
     return res;
   }
-  for (const token of [undefined, 'invalid', '2']) {
+  for (const token of [undefined, 'invalid', '3', '4']) {
     assert.equal((await send('GET', token)).code, 403);
-    assert.equal((await send('PUT', token, { date, workerId: '5' })).code, 403);
+    assert.equal((await send('PUT', token, { date, interested: true })).code, 403);
   }
   assert.equal(fetch.mock.callCount(), 0);
-  const result = await send('GET', '1');
-  assert.equal(result.code, 200);
-  assert.deepEqual(result.payload.tasks.map(row => [row.id, row.workerId]), [['a1', '5']]);
-  assert.equal((await send('PUT', '1', { date, workerId: '5' }, 'a3')).code, 404);
-  assert.equal((await send('PUT', '1', { date: '2026-12-03', workerId: '5' })).code, 409);
-  assert.equal((await send('PUT', '1', { date, workerId: '6' })).code, 400);
-  assert.equal((await send('PUT', '1', { date, workerId: '5' })).payload.workerId, '5');
-  assert.equal((await send('PUT', '1', { date, workerId: null })).payload.workerId, null);
-  assert.equal(writes.length, 3);
+  const ownerView = (await send('GET', '1')).payload;
+  assert.equal(ownerView.canApply, false);
+  assert.deepEqual(ownerView.tasks[0].applicants, [{ name: 'Worker', team: 'Team' }]);
+  assert.equal((await send('PUT', '1', { date, interested: true })).code, 403);
+  const workerView = (await send('GET', '2')).payload;
+  assert.equal(workerView.canApply, true);
+  assert.deepEqual(workerView.tasks.map(row => [row.id, row.interested]), [['a1', true]]);
+  assert.equal('applicants' in workerView.tasks[0], false);
+  assert.equal((await send('PUT', '2', { date, interested: true }, 'a3')).code, 404);
+  assert.equal((await send('PUT', '2', { date: '2026-12-03', interested: true })).code, 409);
+  assert.equal((await send('PUT', '2', { date, workerId: '1' })).code, 400);
+  assert.equal((await send('PUT', '2', { date, interested: true, workerId: '1' })).payload.interested, true);
+  assert.equal((await send('PUT', '2', { date, interested: false })).payload.interested, false);
+  assert.deepEqual(writes.map(write => write.params), [[date, 'a1', '2'], [date, 'a1', '2']]);
 });
