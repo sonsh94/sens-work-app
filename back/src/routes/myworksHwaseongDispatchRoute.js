@@ -7,6 +7,13 @@ const validTask = value => /^[a-zA-Z0-9_:.\-]{1,191}$/.test(value);
 const validUserId = value => /^[1-9][0-9]{0,19}$/.test(value);
 const dateInKorea = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format();
 const isHwaseong = site => hwaseong.includes(String(site ?? '').trim().toLowerCase());
+function requestTimestamp(value) {
+  const time = String(value ?? '').trim().replace(' ', 'T');
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.test(time)) return null;
+  const timestamp = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(time) ? time : time + '+09:00');
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
 
 async function todayTasks(date, token) {
   const query = new URLSearchParams({ month: date.slice(0, 7), include_today: '1' });
@@ -35,14 +42,13 @@ async function todayTasks(date, token) {
     ids.add(id);
     tasks.push({
       id,
-      orderNo: row.order_no,
+      requestedAt: requestTimestamp(row.requested_at),
       line: row.line_name,
       equipment: row.equipment_name,
       issue: row.issue,
-      outcome: row.outcome,
     });
   }
-  return tasks;
+  return tasks.sort((a, b) => (b.requestedAt ?? -Infinity) - (a.requestedAt ?? -Infinity) || a.id.localeCompare(b.id));
 }
 
 module.exports = function (app, { pool, verify, loadTasks = todayTasks, today = dateInKorea }) {

@@ -49,9 +49,11 @@ test('Hwaseong workers can change only their own interest and only the owner see
     return {
       ok: true,
       json: async () => ({
-        sites: [{ site: 'HS', total: 4 }],
+        sites: [{ site: 'HS', total: 6 }],
         details: [
-          { id: 'a1', planned_date: date, site: 'HS', site_code: 'HS', division: ' ds ', equipment_name: 'INTEGER', issue: 'Repair' },
+          { id: 'a1', planned_date: date, site: 'HS', site_code: 'HS', division: ' ds ', requested_at: '2026-12-04 13:15:00', equipment_name: 'INTEGER', issue: 'Repair' },
+          { id: 'a7', planned_date: date, site: 'HS', division: 'DS', requested_at: '2026-12-04T06:20:00Z' },
+          { id: 'a8', planned_date: date, site: 'HS', division: 'DS', requested_at: '2026-12-04' },
           { id: 'a4', planned_date: date, site: 'HS', site_code: 'HS', division: 'DC' },
           { id: 'a5', planned_date: date, site: 'HS', site_code: 'PT', division: 'DS' },
           { id: 'a6', planned_date: date, site: '평택', site_code: 'HS', division: '' },
@@ -87,11 +89,16 @@ test('Hwaseong workers can change only their own interest and only the owner see
   assert.equal(fetch.mock.callCount(), 0);
   const ownerView = (await send('GET', '1')).payload;
   assert.equal(ownerView.canApply, true);
-  assert.deepEqual(ownerView.tasks[0].applicants, [{ name: 'Worker', team: 'Team' }]);
+  assert.deepEqual(ownerView.tasks.find(row => row.id === 'a1').applicants, [{ name: 'Worker', team: 'Team' }]);
   const workerView = (await send('GET', '2')).payload;
   assert.equal(workerView.canApply, true);
-  assert.deepEqual(workerView.tasks.map(row => [row.id, row.interested]), [['a1', true]]);
+  assert.deepEqual(workerView.tasks.map(row => [row.id, row.interested]), [['a7', false], ['a1', true], ['a8', false]]);
   assert.equal('applicants' in workerView.tasks[0], false);
+  assert.deepEqual(workerView.tasks.map(row => row.requestedAt), [
+    Date.parse('2026-12-04T15:20:00+09:00'),
+    Date.parse('2026-12-04T13:15:00+09:00'),
+    null,
+  ]);
   for (const excluded of ['a2', 'a3', 'a4', 'a5', 'a6']) {
     assert.equal((await send('PUT', '2', { date, interested: true }, excluded)).code, 404);
   }

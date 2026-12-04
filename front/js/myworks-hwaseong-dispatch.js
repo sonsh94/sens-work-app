@@ -6,7 +6,10 @@ const board = document.querySelector('#board');
 const message = document.querySelector('#message');
 const list = document.querySelector('#tasks');
 const refresh = document.querySelector('#reload');
-const labels = { same_day: '당일 완료', delayed: '딜레이', missing: '누락', pending: '처리 대기' };
+const requestTime = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
 
 function showMessage(text = '') {
   message.textContent = text;
@@ -33,7 +36,7 @@ async function request(url, options = {}) {
 function renderRow(task, date, canApply, isOwner, updateCount) {
   const row = document.createElement('tr');
   const facility = [task.line, task.equipment].filter(Boolean).join(' / ');
-  for (const value of [task.orderNo || task.id, facility, task.issue, labels[task.outcome] || task.outcome]) {
+  for (const value of [Number.isFinite(task.requestedAt) ? requestTime.format(task.requestedAt) : null, facility, task.issue]) {
     row.insertCell().textContent = value || '—';
   }
 
@@ -43,7 +46,7 @@ function renderRow(task, date, canApply, isOwner, updateCount) {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = task.interested;
-    checkbox.setAttribute('aria-label', `${task.orderNo || task.id} 참여 희망`);
+    checkbox.setAttribute('aria-label', `${[facility, task.issue].filter(Boolean).join(" ") || "작업"} 참여 희망`);
     checkbox.addEventListener('change', async () => {
       checkbox.disabled = true;
       try {
@@ -92,7 +95,7 @@ async function load() {
     for (const task of tasks) list.append(renderRow(task, date, canApply, isOwner, updateCount));
     if (!tasks.length) {
       const cell = list.insertRow().insertCell();
-      cell.colSpan = 4 + Number(canApply) + Number(isOwner);
+      cell.colSpan = 3 + Number(canApply) + Number(isOwner);
       cell.textContent = 'MyWorks 조회 결과에 오늘 화성 작업이 없습니다.';
     }
     board.hidden = false;
