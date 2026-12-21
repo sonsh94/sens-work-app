@@ -8,6 +8,10 @@ const jwtMiddleware = require('../../config/jwtMiddleware'); // JWT 미들웨어
  * 기존 CRUD 라우트 (그대로 유지)
  * ──────────────────────────────────────────────── */
 router.get('/work-logs', workLogController.getWorkLogs);
+router.get('/workload/logs', jwtMiddleware, workLogController.getWorkloadLogs);
+router.get('/workload/engineers', jwtMiddleware, workLogController.getWorkloadEngineers);
+router.get('/workload/availability', jwtMiddleware, workLogController.getWorkloadAvailability);
+
 router.post('/work-logs', workLogController.addWorkLog);
 router.delete('/work-logs/:id', workLogController.deleteWorkLog);
 router.put('/work-logs/:id', workLogController.updateWorkLog);
