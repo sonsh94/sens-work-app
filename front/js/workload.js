@@ -14,7 +14,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   async function getCurrentUser() {
     try {
-      const response = await axios.get('http://13.125.122.202:3001/user-info', {
+      const response = await axios.get('/user-info', {
         headers: { 'x-access-token': localStorage.getItem('x-access-token') }
       });
       console.log('response.data:', response.data);
@@ -63,7 +63,13 @@ const HOLIDAYS = [
   '2025-01-28','2025-01-29','2025-01-30','2025-03-03','2025-05-01',
   '2025-05-06','2025-05-05','2025-06-03','2025-06-06','2025-08-15',
   '2025-10-03','2025-10-06','2025-10-07','2025-10-08','2025-10-09',
-  '2025-12-25'
+  '2025-12-25',
+  // 2026년 월력요항 + 근로자의 날(사내 근무일 산정 기준)
+  '2026-01-01','2026-02-16','2026-02-17','2026-02-18','2026-03-01',
+  '2026-03-02','2026-05-01','2026-05-05','2026-05-24','2026-05-25',
+  '2026-06-03','2026-06-06','2026-08-15','2026-08-17','2026-09-24',
+  '2026-09-25','2026-09-26','2026-10-03','2026-10-05','2026-10-09',
+  '2026-12-25'
 ];
 
 // ===============================
@@ -154,6 +160,16 @@ function includeByMode(ymd, utilMode) {
   if (utilMode === 'all') return true;
   return dayCategory(ymd) === utilMode;
 }
+
+// 국내 가용인원 워크로드 화면이므로 해외 사이트 작업은 분자에서 제외한다.
+const SITE_KEYS = ['PEE1-PT','PEE1-HS','PEE1-IC','PEE1-CJ','PEE2-PT','PEE2-HS','PSKH-PSKH'];
+const DOMESTIC_SITE_KEYS = new Set(SITE_KEYS);
+function workloadSiteKey(row) {
+  return `${String(row?.group || '').trim()}-${String(row?.site || '').trim()}`;
+}
+function isDomesticWorkLog(row) {
+  return DOMESTIC_SITE_KEYS.has(workloadSiteKey(row));
+}
 // 선택 모드의 일수 카운트
 function countDaysByMode(startYMD, endYMD, utilMode) {
   const s = parseYMDToLocal(startYMD);
@@ -192,6 +208,234 @@ function aggregateWorkerHoursFull(logs, { includeTask, includeNone, includeMove 
     .filter(([, h]) => h > 0);
 }
 
+
+/*
+ * Workload 라인 분산 부하
+ *
+ * 계산 단위:
+ *   작업자 × 작업일
+ *
+ * 동일 작업일 고유 라인 수:
+ *   1개 이하 = 1.00
+ *   2개      = 1.05
+ *   3개      = 1.10
+ *   4개      = 1.15
+ *   5개 이상 = 1.20
+ */
+function normalizeWorkLine(value) {
+  let line = String(value ?? '')
+    .trim()
+    .toUpperCase();
+
+  if (!line) return '';
+
+  if (
+    ['SELECT', 'NONE', 'NULL', 'N/A', 'NA', '미정', '없음', '-']
+      .includes(line)
+  ) {
+    return '';
+  }
+
+  /*
+   * P4 D, P4-D, P4_D → P4D
+   * P1 F → P1F
+   */
+  line = line
+    .replace(/\s+/g, '')
+    .replace(/[-_]/g, '');
+
+  /*
+   * 평택 주요 라인 형식만 표준화한다.
+   * 그 외 실제 등록 라인은 원문 정규화값으로 유지한다.
+   */
+  const matched = line.match(/^P(\d+)([A-Z]+)$/);
+
+  if (matched) {
+    return `P${matched[1]}${matched[2]}`;
+  }
+
+  return line;
+}
+
+function getLineLoadFactor(lineCount) {
+  const count = Math.max(0, Number(lineCount || 0));
+
+  if (count <= 1) return 1;
+
+  return Math.min(
+    1.20,
+    1 + ((count - 1) * 0.05)
+  );
+}
+
+function calculateLineLoadMetrics(
+  logs = [],
+  toggles = {},
+  utilMode = 'weekday'
+) {
+  const {
+    includeTask = true,
+    includeNone = false,
+    includeMove = true
+  } = toggles || {};
+
+  /*
+   * key: 작업자명 + 작업일
+   * value:
+   *   minutes = 당일 총 작업시간
+   *   lines   = 당일 고유 라인
+   */
+  const workerDayMap = new Map();
+  const allLines = new Set();
+
+  for (const row of Array.isArray(logs) ? logs : []) {
+    const ymd = ymdFromAny(row.task_date);
+
+    if (!ymd || !includeByMode(ymd, utilMode)) {
+      continue;
+    }
+
+    const workers = splitWorkers(row.task_man);
+
+    if (!workers.length) {
+      continue;
+    }
+
+    const taskMin = includeTask
+      ? parseDurationToMinutes(row.task_duration)
+      : 0;
+
+    const noneMin = includeNone
+      ? (parseInt(row.none_time, 10) || 0)
+      : 0;
+
+    const moveMin = includeMove
+      ? (parseInt(row.move_time, 10) || 0)
+      : 0;
+
+    const totalMin = taskMin + noneMin + moveMin;
+
+    if (totalMin <= 0) {
+      continue;
+    }
+
+    const line = normalizeWorkLine(row.line);
+
+    if (line) {
+      allLines.add(line);
+    }
+
+    for (const worker of workers) {
+      const key = `${worker}|||${ymd}`;
+
+      if (!workerDayMap.has(key)) {
+        workerDayMap.set(key, {
+          worker,
+          ymd,
+          minutes: 0,
+          lines: new Set()
+        });
+      }
+
+      const entry = workerDayMap.get(key);
+
+      entry.minutes += totalMin;
+
+      if (line) {
+        entry.lines.add(line);
+      }
+    }
+  }
+
+  let originalMinutes = 0;
+  let adjustedMinutes = 0;
+  let lineCountSum = 0;
+  let lineRecordedPersonDays = 0;
+  let multiLinePersonDays = 0;
+  let maxLinesPerDay = 0;
+
+  const workerAdjustedMinutes = new Map();
+  const lineUsage = new Map();
+
+  for (const entry of workerDayMap.values()) {
+    const lineCount = entry.lines.size;
+    const factor = getLineLoadFactor(lineCount);
+    const adjusted = entry.minutes * factor;
+
+    originalMinutes += entry.minutes;
+    adjustedMinutes += adjusted;
+
+    if (lineCount > 0) {
+      lineCountSum += lineCount;
+      lineRecordedPersonDays += 1;
+    }
+
+    if (lineCount >= 2) {
+      multiLinePersonDays += 1;
+    }
+
+    maxLinesPerDay = Math.max(
+      maxLinesPerDay,
+      lineCount
+    );
+
+    workerAdjustedMinutes.set(
+      entry.worker,
+      (workerAdjustedMinutes.get(entry.worker) || 0) +
+        adjusted
+    );
+
+    for (const line of entry.lines) {
+      lineUsage.set(
+        line,
+        (lineUsage.get(line) || 0) + 1
+      );
+    }
+  }
+
+  const adjustedWorkerHours =
+    Array.from(workerAdjustedMinutes.entries())
+      .map(([name, minutes]) => [
+        name,
+        minutes / 60
+      ])
+      .filter(([, hours]) => hours > 0);
+
+  const topLines = Array.from(lineUsage.entries())
+    .map(([line, personDays]) => ({
+      line,
+      personDays
+    }))
+    .sort((a, b) =>
+      b.personDays - a.personDays ||
+      a.line.localeCompare(b.line)
+    );
+
+  const totalHours = originalMinutes / 60;
+  const adjustedTotalHours = adjustedMinutes / 60;
+
+  return {
+    uniqueLineCount: allLines.size,
+    lines: Array.from(allLines).sort(),
+    workerDayCount: workerDayMap.size,
+    lineRecordedPersonDays,
+    multiLinePersonDays,
+    averageLinesPerDay:
+      lineRecordedPersonDays > 0
+        ? lineCountSum / lineRecordedPersonDays
+        : 0,
+    maxLinesPerDay,
+    totalHours,
+    adjustedTotalHours,
+    lineExtraHours: Math.max(
+      0,
+      adjustedTotalHours - totalHours
+    ),
+    adjustedWorkerHours,
+    topLines
+  };
+}
+
 function weightedHDay(workerHours, dStd) {
   if (!dStd || dStd <= 0) return 0;
   let num = 0, den = 0;
@@ -201,15 +445,352 @@ function weightedHDay(workerHours, dStd) {
   return den > 0 ? num / den : 0;
 }
 
-const SITE_KEYS = ['PEE1-PT','PEE1-HS','PEE1-IC','PEE1-CJ','PEE2-PT','PEE2-HS','PSKH-PSKH'];
-function computeSiteMetrics(logs, dStd, toggles, baseHours) {
+
+// =========================================================
+// KPI 공통 계산
+// 총 작업자시간 ÷ 총 근무가능 인일
+// 총 근무가능 인일 = 대상 작업자 수 × 포함 근무일수
+// =========================================================
+function calculateKpiPersonDayMetrics({
+  logs = [],
+  toggles = {},
+  startDate = '',
+  endDate = '',
+  utilMode = 'weekday',
+  group = '',
+  site = '',
+  baseHours = 8,
+  workDays = null,
+  manualFixedBySite = {}
+} = {}) {
+  // 분자와 분모가 같은 날짜 유형과 국내 사이트 범위를 사용하도록 맞춘다.
+  const scopedLogs = (Array.isArray(logs) ? logs : []).filter(row => {
+    const ymd = ymdFromAny(row.task_date);
+    return ymd && includeByMode(ymd, utilMode) && isDomesticWorkLog(row);
+  });
+  const workerHours = aggregateWorkerHoursFull(scopedLogs, toggles);
+
+  const totalHours = workerHours.reduce(
+    (sum, [, hours]) => sum + Number(hours || 0),
+    0
+  );
+
+  const lineLoad = calculateLineLoadMetrics(
+    scopedLogs,
+    toggles,
+    utilMode
+  );
+
+  const start = String(startDate || '').slice(0, 10);
+  const end = String(endDate || '').slice(0, 10);
+
+  /*
+   * 달력·일자 모달의 기존 호출 호환용.
+   * startDate/endDate가 없으면 기존 작업자 수 기준 계산을 유지한다.
+   */
+  if (!start || !end || start > end) {
+    const legacyWorkDays = Math.max(0, Number(workDays || 0));
+    const workerCount = workerHours.length;
+    const personDays = workerCount * legacyWorkDays;
+    const hday = personDays > 0 ? totalHours / personDays : 0;
+    const util = baseHours > 0 ? (hday / baseHours) * 100 : 0;
+
+    return {
+      workerHours,
+      workerCount,
+      workDays: legacyWorkDays,
+      grossPersonDays: personDays,
+      tripPersonDays: 0,
+      fixedPersonDays: 0,
+      personDays,
+      totalHours,
+      hday,
+      util,
+      adjustedTotalHours: lineLoad.adjustedTotalHours,
+      lineExtraHours: lineLoad.lineExtraHours,
+      adjustedHday:
+        personDays > 0
+          ? lineLoad.adjustedTotalHours / personDays
+          : 0,
+      adjustedUtil:
+        baseHours > 0 && personDays > 0
+          ? (
+              (
+                lineLoad.adjustedTotalHours /
+                personDays
+              ) /
+              baseHours
+            ) * 100
+          : 0,
+      uniqueLineCount: lineLoad.uniqueLineCount,
+      multiLinePersonDays: lineLoad.multiLinePersonDays,
+      averageLinesPerDay: lineLoad.averageLinesPerDay,
+      maxLinesPerDay: lineLoad.maxLinesPerDay,
+      topLines: lineLoad.topLines,
+      adjustedWorkerHours: lineLoad.adjustedWorkerHours
+    };
+  }
+
+  const targetGroup = String(group || '').trim();
+  const targetSite = String(site || '').trim();
+
+  const engineers = workloadEngineers.filter(engineer => {
+    if (
+      targetGroup &&
+      String(engineer.group || '').trim() !== targetGroup
+    ) {
+      return false;
+    }
+
+    if (
+      targetSite &&
+      String(engineer.site || '').trim() !== targetSite
+    ) {
+      return false;
+    }
+
+    return true;
+  });
+
+  const businessTrips =
+    workloadAvailability.businessTrips || [];
+
+  const fixedExclusions =
+    workloadAvailability.fixedExclusions || [];
+
+  const parseDate = ymd => {
+    const [year, month, day] = String(ymd)
+      .slice(0, 10)
+      .split('-')
+      .map(Number);
+
+    return new Date(year, month - 1, day, 12, 0, 0, 0);
+  };
+
+  const activeOnDate = (engineer, ymd) => {
+    const hireDate =
+      String(engineer.hire_date || '').slice(0, 10);
+
+    const resignedAt =
+      String(engineer.resigned_at || '').slice(0, 10);
+
+    if (hireDate && ymd < hireDate) return false;
+
+    /*
+     * 퇴사일 당일까지 재직 인일로 포함.
+     */
+    if (resignedAt && ymd > resignedAt) return false;
+
+    return true;
+  };
+
+  let includedWorkDays = 0;
+  let grossPersonDays = 0;
+  let tripPersonDays = 0;
+  let fixedPersonDays = 0;
+  let personDays = 0;
+
+  const activeEngineerIds = new Set();
+
+  const current = parseDate(start);
+  const last = parseDate(end);
+
+  while (current <= last) {
+    const ymd = toYMDLocal(current);
+
+    if (includeByMode(ymd, utilMode)) {
+      includedWorkDays += 1;
+
+      for (const engineer of engineers) {
+        if (!activeOnDate(engineer, ymd)) continue;
+
+        const engineerId = Number(engineer.engineer_id);
+
+        activeEngineerIds.add(engineerId);
+        grossPersonDays += 1;
+
+        const onTrip = businessTrips.some(trip =>
+          Number(trip.engineer_id) === engineerId &&
+          String(trip.start_date || '').slice(0, 10) <= ymd &&
+          String(trip.end_date || '').slice(0, 10) >= ymd
+        );
+
+        let fixedRatio = fixedExclusions
+          .filter(exclusion =>
+            Number(exclusion.engineer_id) === engineerId &&
+            String(exclusion.start_date || '').slice(0, 10) <= ymd &&
+            String(exclusion.end_date || '').slice(0, 10) >= ymd
+          )
+          .reduce(
+            (sum, exclusion) =>
+              sum + Number(exclusion.exclusion_ratio ?? 1),
+            0
+          );
+
+        fixedRatio = Math.min(
+          1,
+          Math.max(0, fixedRatio)
+        );
+
+        const tripRatio = onTrip ? 1 : 0;
+
+        /*
+         * 출장과 고정 서류가 겹치면 최대 1인일만 차감한다.
+         */
+        const totalExclusion = Math.min(
+          1,
+          tripRatio + fixedRatio
+        );
+
+        tripPersonDays += tripRatio;
+
+        fixedPersonDays += Math.max(
+          0,
+          totalExclusion - tripRatio
+        );
+
+        personDays += Math.max(
+          0,
+          1 - totalExclusion
+        );
+      }
+    }
+
+    current.setDate(current.getDate() + 1);
+  }
+
+  /*
+   * 직접 입력한 고정 서류 인원:
+   * 입력 인원 × 선택 기간의 포함 근무일수만큼 차감한다.
+   *
+   * 개인 지정이 아니므로 기존 출장/서류 차감 후 남은
+   * 가용 인일을 초과해서 차감하지 않는다.
+   */
+  /*
+   * Site별 직접 입력한 고정 서류 인원 차감.
+   *
+   * Site KPI: 해당 Site 입력값만 사용
+   * Group KPI: 해당 Group 소속 Site 입력값 합산
+   * 전체 KPI: 모든 Site 입력값 합산
+   */
+  const selectedManualFixedCount = Object.entries(
+    manualFixedBySite || {}
+  ).reduce((sum, [key, rawCount]) => {
+    const [inputGroup, inputSite] = String(key).split('-');
+
+    if (targetGroup && inputGroup !== targetGroup) {
+      return sum;
+    }
+
+    if (targetSite && inputSite !== targetSite) {
+      return sum;
+    }
+
+    return sum + Math.max(0, Number(rawCount || 0));
+  }, 0);
+
+  const manualFixedPersonDays = Math.min(
+    personDays,
+    selectedManualFixedCount * includedWorkDays
+  );
+
+  fixedPersonDays += manualFixedPersonDays;
+  personDays = Math.max(
+    0,
+    personDays - manualFixedPersonDays
+  );
+
+  const hday = personDays > 0
+    ? totalHours / personDays
+    : 0;
+
+  const util = baseHours > 0
+    ? (hday / baseHours) * 100
+    : 0;
+
+  const adjustedTotalHours =
+    lineLoad.adjustedTotalHours;
+
+  const adjustedHday = personDays > 0
+    ? adjustedTotalHours / personDays
+    : 0;
+
+  const adjustedUtil = baseHours > 0
+    ? (adjustedHday / baseHours) * 100
+    : 0;
+
+  return {
+    workerHours,
+    workerCount: activeEngineerIds.size,
+    workDays: includedWorkDays,
+    grossPersonDays,
+    tripPersonDays,
+    fixedPersonDays,
+    manualFixedCount: selectedManualFixedCount,
+    manualFixedPersonDays,
+    personDays,
+    totalHours,
+    hday,
+    util,
+    adjustedTotalHours,
+    lineExtraHours: lineLoad.lineExtraHours,
+    adjustedHday,
+    adjustedUtil,
+    uniqueLineCount: lineLoad.uniqueLineCount,
+    multiLinePersonDays: lineLoad.multiLinePersonDays,
+    averageLinesPerDay: lineLoad.averageLinesPerDay,
+    maxLinesPerDay: lineLoad.maxLinesPerDay,
+    topLines: lineLoad.topLines,
+    adjustedWorkerHours: lineLoad.adjustedWorkerHours
+  };
+}
+
+function computeSiteMetrics(
+  logs,
+  startDate,
+  endDate,
+  toggles,
+  utilMode,
+  baseHours,
+  manualFixedBySite = {}
+) {
   return SITE_KEYS.map(key => {
     const [group, site] = key.split('-');
-    const subset = logs.filter(r => (r.group || '').trim() === group && (r.site || '').trim() === site);
-    const workerHours = aggregateWorkerHoursFull(subset, toggles);
-    const hday = weightedHDay(workerHours, dStd);
-    const util = (dStd > 0 && baseHours > 0) ? (hday / baseHours) * 100 : 0;
-    return { key, util, hday };
+
+    const subset = logs.filter(row =>
+      String(row.group || '').trim() === group &&
+      String(row.site || '').trim() === site
+    );
+
+    const metric = calculateKpiPersonDayMetrics({
+      logs: subset,
+      toggles,
+      startDate,
+      endDate,
+      utilMode,
+      group,
+      site,
+      baseHours,
+      manualFixedBySite
+    });
+
+    return {
+      key,
+      util: metric.util,
+      hday: metric.hday,
+      personDays: metric.personDays,
+      workerCount: metric.workerCount,
+      totalHours: metric.totalHours,
+      adjustedTotalHours: metric.adjustedTotalHours,
+      lineExtraHours: metric.lineExtraHours,
+      adjustedHday: metric.adjustedHday,
+      adjustedUtil: metric.adjustedUtil,
+      uniqueLineCount: metric.uniqueLineCount,
+      multiLinePersonDays: metric.multiLinePersonDays,
+      averageLinesPerDay: metric.averageLinesPerDay,
+      maxLinesPerDay: metric.maxLinesPerDay,
+      topLines: metric.topLines
+    };
   });
 }
 
@@ -230,26 +811,94 @@ function getISOWeekRange(date) {
   return { start: monday, end: sunday };
 }
 
-function computeWeeklyMetrics(logs, toggles, utilMode, baseHours){
-  const bucket=new Map();
-  for(const r of logs){
-    const dStr=ymdFromAny(r.task_date); if(!dStr) continue;
-    const d=parseYMDToLocal(dStr); const {year,week}=getISOWeek(d);
-    const key=`${year}-W${String(week).padStart(2,'0')}`;
-    if(!bucket.has(key)){ const {start,end}=getISOWeekRange(d); bucket.set(key,{logs:[],start,end}); }
-    bucket.get(key).logs.push(r);
+function computeWeeklyMetrics(
+  logs,
+  toggles,
+  utilMode,
+  baseHours,
+  group = '',
+  site = '',
+  rangeStart = '',
+  rangeEnd = ''
+) {
+  const bucket = new Map();
+
+  const ensureWeekBucket = date => {
+    const { year, week } = getISOWeek(date);
+    const key = `${year}-W${String(week).padStart(2, '0')}`;
+
+    if (!bucket.has(key)) {
+      const { start, end } = getISOWeekRange(date);
+      bucket.set(key, { logs: [], start, end });
+    }
+
+    return bucket.get(key);
+  };
+
+  // 로그가 0건인 주도 가용인원 대비 0시간으로 보여야 한다.
+  if (rangeStart && rangeEnd && rangeStart <= rangeEnd) {
+    const current = parseYMDToLocal(rangeStart);
+    const last = parseYMDToLocal(rangeEnd);
+
+    while (current <= last) {
+      ensureWeekBucket(current);
+      current.setDate(current.getDate() + 1);
+    }
   }
-  let rows=[];
-  for(const [key,{logs:wk,start,end}] of bucket.entries()){
-    const startY = toYMDLocal(start), endY = toYMDLocal(end);
-    const dStd  = countDaysByMode(startY, endY, utilMode);
-    const wh    = aggregateWorkerHoursFull(wk, toggles);
-    const hday  = weightedHDay(wh, dStd);
-    const util  = (dStd>0 && baseHours>0) ? (hday/baseHours)*100 : 0;
-    rows.push({key,util,hday});
+
+  for (const row of logs) {
+    const dateText = ymdFromAny(row.task_date);
+    if (!dateText) continue;
+
+    const date = parseYMDToLocal(dateText);
+    ensureWeekBucket(date).logs.push(row);
   }
-  rows.sort((a,b)=>a.key.localeCompare(b.key));
-  if(rows.length>30) rows=rows.slice(-30);
+
+  let rows = [];
+
+  for (const [key, value] of bucket.entries()) {
+    const weekStart = toYMDLocal(value.start);
+    const weekEnd = toYMDLocal(value.end);
+    // 첫째/마지막 주는 조회기간과 겹치는 날짜까지만 분모에 포함한다.
+    const startY = rangeStart && rangeStart > weekStart ? rangeStart : weekStart;
+    const endY = rangeEnd && rangeEnd < weekEnd ? rangeEnd : weekEnd;
+
+    const metric = calculateKpiPersonDayMetrics({
+      logs: value.logs,
+      toggles,
+      startDate: startY,
+      endDate: endY,
+      utilMode,
+      group,
+      site,
+      baseHours
+    });
+
+    rows.push({
+      key,
+      util: metric.util,
+      hday: metric.hday,
+      personDays: metric.personDays,
+      workerCount: metric.workerCount,
+      totalHours: metric.totalHours,
+      adjustedTotalHours: metric.adjustedTotalHours,
+      lineExtraHours: metric.lineExtraHours,
+      adjustedHday: metric.adjustedHday,
+      adjustedUtil: metric.adjustedUtil,
+      uniqueLineCount: metric.uniqueLineCount,
+      multiLinePersonDays: metric.multiLinePersonDays,
+      averageLinesPerDay: metric.averageLinesPerDay,
+      maxLinesPerDay: metric.maxLinesPerDay,
+      topLines: metric.topLines
+    });
+  }
+
+  rows.sort((a, b) => a.key.localeCompare(b.key));
+
+  if (rows.length > 30) {
+    rows = rows.slice(-30);
+  }
+
   return rows;
 }
 
@@ -286,7 +935,7 @@ function dayCountsAndSums(dayLogs){
 }
 
 // Calendar build (utilMode & baseHours 반영)
-function buildCalendar(logs,toggles,utilMode,baseHours){
+function buildCalendar(logs,toggles,utilMode,baseHours,group='',site='',manualFixedBySite={}){
   const grid=document.getElementById('calendarGrid');
   const title=document.getElementById('calTitle');
   if (!grid) return;
@@ -312,9 +961,28 @@ function buildCalendar(logs,toggles,utilMode,baseHours){
     const dayLogs = logs.filter(r => ymdFromAny(r.task_date) === ymd);
     const included = includeByMode(ymd, utilMode);
 
-    const workerHours = included ? aggregateWorkerHoursFull(dayLogs, toggles) : [];
-    const hday = (included && workerHours.length) ? weightedHDay(workerHours, 1) : 0;
-    const util = (included && workerHours.length && baseHours>0) ? (hday/baseHours)*100 : 0;
+    const metric = included
+      ? calculateKpiPersonDayMetrics({
+          logs: dayLogs,
+          toggles,
+          startDate: ymd,
+          endDate: ymd,
+          utilMode,
+          group,
+          site,
+          baseHours,
+          manualFixedBySite
+        })
+      : calculateKpiPersonDayMetrics({
+          logs: [],
+          toggles,
+          workDays: 0,
+          baseHours
+        });
+
+    const workerHours = metric.workerHours;
+    const hday = metric.hday;
+    const util = metric.util;
 
     const sums = dayCountsAndSums(dayLogs);
 
@@ -718,30 +1386,153 @@ function upsertWeeklyCombo(canvas, rows) {
 // ===============================
 // API / Filtering
 // ===============================
+let workloadEngineers = [];
+let workloadAvailability = {
+  businessTrips: [],
+  fixedExclusions: []
+};
+
+async function loadWorkloadEngineers() {
+  try {
+    const response = await axios.get(
+      '/workload/engineers',
+      {
+        headers: {
+          'x-access-token': localStorage.getItem('x-access-token')
+        }
+      }
+    );
+
+    return Array.isArray(response.data?.rows)
+      ? response.data.rows
+      : [];
+  } catch (error) {
+    console.error('[WORKLOAD ENGINEERS ERROR]', error);
+    return [];
+  }
+}
+
+async function loadWorkloadAvailability() {
+  try {
+    const response = await axios.get(
+      '/workload/availability',
+      {
+        headers: {
+          'x-access-token': localStorage.getItem('x-access-token')
+        }
+      }
+    );
+
+    return {
+      businessTrips: Array.isArray(response.data?.businessTrips)
+        ? response.data.businessTrips
+        : [],
+      fixedExclusions: Array.isArray(response.data?.fixedExclusions)
+        ? response.data.fixedExclusions
+        : []
+    };
+  } catch (error) {
+    console.error('[WORKLOAD AVAILABILITY ERROR]', error);
+
+    return {
+      businessTrips: [],
+      fixedExclusions: []
+    };
+  }
+}
+
 async function loadWorkLogs() {
   try {
-    const response = await axios.get('http://13.125.122.202:3001/logs', {
-      headers: { 'x-access-token': localStorage.getItem('x-access-token') }
+    const response = await axios.get('/workload/logs', {
+      headers: {
+        'x-access-token': localStorage.getItem('x-access-token')
+      }
     });
-    return response.data;
+
+    const rows = Array.isArray(response.data)
+      ? response.data
+      : Array.isArray(response.data?.rows)
+        ? response.data.rows
+        : [];
+
+    console.log('[WORKLOAD API]', {
+      url: '/workload/logs',
+      rowCount: rows.length,
+      legacyCount: rows.filter(r => r.workload_source === 'LEGACY').length,
+      myworksCount: rows.filter(r => r.workload_source === 'MYWORKS').length,
+      newestDates: rows.slice(0, 5).map(r => r.task_date)
+    });
+
+    return rows;
   } catch (e) {
-    console.error('작업 일지를 불러오는 중 오류 발생:', e);
+    console.error('[WORKLOAD API ERROR]', {
+      status: e.response?.status,
+      data: e.response?.data,
+      message: e.message
+    });
     return [];
   }
 }
 
 function filterLogs(logs, { startDate, endDate, group, site }) {
-  const s = startDate || null;
-  const e = endDate   || null;
-  return logs.filter((row) => {
+  const rows = Array.isArray(logs) ? logs : [];
+
+  const s = startDate ? String(startDate).slice(0, 10) : '';
+  const e = endDate ? String(endDate).slice(0, 10) : '';
+
+  const normalizeFilter = (value) => {
+    const v = String(value ?? '').trim();
+
+    if (
+      !v ||
+      v === '전체' ||
+      v.toUpperCase() === 'ALL' ||
+      v.toUpperCase() === 'TOTAL'
+    ) {
+      return '';
+    }
+
+    return v;
+  };
+
+  const selectedGroup = normalizeFilter(group);
+  const selectedSite = normalizeFilter(site);
+
+  const filtered = rows.filter((row) => {
     const rowYMD = ymdFromAny(row.task_date);
     if (!rowYMD) return false;
+
     if (s && rowYMD < s) return false;
     if (e && rowYMD > e) return false;
-    if (group && String(row.group || "").trim() !== String(group).trim()) return false;
-    if (site && String(row.site || "").trim() !== String(site).trim()) return false;
+
+    const rowGroup = String(row.group ?? '').trim();
+    const rowSite = String(row.site ?? '').trim();
+
+    if (selectedGroup && rowGroup !== selectedGroup) return false;
+    if (selectedSite && rowSite !== selectedSite) return false;
+
     return true;
   });
+
+  console.log('[WORKLOAD FILTER]', {
+    totalRows: rows.length,
+    filteredRows: filtered.length,
+    startDate: s,
+    endDate: e,
+    rawGroup: group,
+    rawSite: site,
+    selectedGroup,
+    selectedSite,
+    sampleDates: rows.slice(0, 5).map(row => ({
+      raw: row.task_date,
+      normalized: ymdFromAny(row.task_date),
+      group: row.group,
+      site: row.site,
+      source: row.workload_source
+    }))
+  });
+
+  return filtered;
 }
 
 function inferDateRangeIfEmpty(startDate, endDate, logs) {
@@ -788,7 +1579,15 @@ function openDayModal(dateYMD){
   if (!isFinite(baseHours) || baseHours <= 0) baseHours = 4;
 
   // 날짜별 로그 / 포함여부
-  const logsForDay = allLogs.filter(r => ymdFromAny(r.task_date) === dateYMD);
+  const group = (document.getElementById('groupSelect')?.value) || '';
+  const site = (document.getElementById('siteSelect')?.value) || '';
+  const manualFixedBySite = readManualFixedBySite();
+  const logsForDay = filterLogs(allLogs, {
+    startDate: dateYMD,
+    endDate: dateYMD,
+    group: group || null,
+    site: site || null
+  });
   const included   = includeByMode(dateYMD, utilMode);
   const dayTypeLbl = (dayCategory(dateYMD) === 'weekday') ? '평일' : '휴일/주말';
   const modeLbl    = utilMode === 'weekday' ? '평일만'
@@ -796,11 +1595,30 @@ function openDayModal(dateYMD){
 
   // 요약(기존 KPI들)
   const sums = dayCountsAndSums(logsForDay);
-  const workerHours = included ? aggregateWorkerHoursFull(logsForDay, toggles) : [];
-  const sumH  = workerHours.reduce((a,[,h])=>a+h,0);
-  const sumH2 = workerHours.reduce((a,[,h])=>a+(h*h),0);
-  const hday  = (included && sumH>0) ? (sumH2/sumH) : 0;
-  const util  = (included && sumH>0 && baseHours>0) ? (hday/baseHours)*100 : 0;
+  const metric = included
+    ? calculateKpiPersonDayMetrics({
+        logs: logsForDay,
+        toggles,
+        startDate: dateYMD,
+        endDate: dateYMD,
+        utilMode,
+        group,
+        site,
+        baseHours,
+        manualFixedBySite
+      })
+    : calculateKpiPersonDayMetrics({
+        logs: [],
+        toggles,
+        workDays: 0,
+        baseHours
+      });
+
+  const workerHours = metric.workerHours;
+  const sumH = metric.totalHours;
+  const personDays = metric.personDays;
+  const hday = metric.hday;
+  const util = metric.util;
 
   // 모달 상단 숫자 채우기
   document.getElementById('modalDate').textContent = dateYMD;
@@ -832,10 +1650,11 @@ function openDayModal(dateYMD){
       .join('');
     html = `
       <div class="formula">
-        <div><b>공식</b> : H/Day = Σ(hᵢ²) / Σ(hᵢ)  <span class="dim">(일 단위이므로 d = 1)</span></div>
-        <div><b>Σ(hᵢ)</b> = ${fmtHour(sumH)} h</div>
-        <div><b>Σ(hᵢ²)</b> = ${fmtHour(sumH2)} h²</div>
-        <div><b>H/Day</b> = ${fmtHour(sumH2)} ÷ ${fmtHour(sumH)} = <b>${fmtHour(hday)} h</b></div>
+        <div><b>공식</b> : H/Day = 총 작업자시간 ÷ 총 근무가능 인일</div>
+        <div><b>총 작업자시간</b> = ${fmtHour(sumH)} h</div>
+        <div><b>대상 작업자</b> = ${metric.workerCount}명</div>
+        <div><b>총 근무가능 인일</b> = ${metric.workerCount}명 × 1일 = ${personDays} 인일</div>
+        <div><b>H/Day</b> = ${fmtHour(sumH)} ÷ ${personDays} = <b>${fmtHour(hday)} h</b></div>
         <div><b>가동율</b> = H/Day ÷ 기준(${baseHours}h) × 100% = <b>${fmtPct(util)}%</b></div>
         <div class="hint dim">* 포함 항목: ${
           [includeTask?'작업':'', includeMove?'이동':'', includeNone?'대기':''].filter(Boolean).join(', ') || '없음'
@@ -856,6 +1675,672 @@ function openDayModal(dateYMD){
 function bindModal(){
   document.getElementById('closeModal')?.addEventListener('click',()=>{ document.getElementById('dayModal').classList.add('hidden'); });
   document.getElementById('dayModal')?.addEventListener('click',(e)=>{ if(e.target.id==='dayModal') e.currentTarget.classList.add('hidden'); });
+}
+
+
+
+function ensureLineLoadPanel() {
+  if (document.getElementById('lineLoadPanel')) {
+    return;
+  }
+
+  const siteCanvas = document.getElementById('siteCombo');
+
+  if (!siteCanvas) {
+    return;
+  }
+
+  const chartContainer =
+    siteCanvas.closest('.chart-card') ||
+    siteCanvas.parentElement;
+
+  if (!chartContainer?.parentElement) {
+    return;
+  }
+
+  const panel = document.createElement('section');
+
+  panel.id = 'lineLoadPanel';
+
+  panel.style.cssText = [
+    'margin:16px 0',
+    'padding:16px',
+    'border:1px solid rgba(96,165,250,.28)',
+    'border-radius:14px',
+    'background:rgba(15,23,42,.62)'
+  ].join(';');
+
+  panel.innerHTML = `
+    <div style="
+      display:flex;
+      align-items:flex-start;
+      justify-content:space-between;
+      flex-wrap:wrap;
+      gap:10px;
+      margin-bottom:14px;
+    ">
+      <div>
+        <div style="
+          font-weight:900;
+          color:#e6f0ff;
+          font-size:15px;
+        ">
+          라인 분산 부하
+        </div>
+
+        <div style="
+          margin-top:4px;
+          color:#9fb2c7;
+          font-size:12px;
+          line-height:1.5;
+        ">
+          작업자별 동일 날짜의 고유 라인 수를 기준으로
+          추가 부하를 계산합니다.
+        </div>
+      </div>
+
+      <div style="
+        color:#93c5fd;
+        font-size:12px;
+        font-weight:700;
+      ">
+        2라인 +5% · 3라인 +10% · 최대 +20%
+      </div>
+    </div>
+
+    <div id="lineLoadSummary"></div>
+
+    <div style="
+      margin-top:16px;
+      overflow-x:auto;
+    ">
+      <table style="
+        width:100%;
+        min-width:980px;
+        border-collapse:collapse;
+        font-size:12px;
+        color:#d5e2f1;
+      ">
+        <thead>
+          <tr style="
+            border-bottom:1px solid rgba(148,163,184,.28);
+            color:#9fb2c7;
+          ">
+            <th style="padding:9px;text-align:left;">Site</th>
+            <th style="padding:9px;text-align:right;">모수</th>
+            <th style="padding:9px;text-align:right;">라인 수</th>
+            <th style="padding:9px;text-align:right;">평균 라인</th>
+            <th style="padding:9px;text-align:right;">복수라인 인일</th>
+            <th style="padding:9px;text-align:right;">기존 H/Day</th>
+            <th style="padding:9px;text-align:right;">보정 H/Day</th>
+            <th style="padding:9px;text-align:right;">추가 부하</th>
+            <th style="padding:9px;text-align:right;">보정 Util</th>
+            <th style="padding:9px;text-align:left;">주요 라인</th>
+          </tr>
+        </thead>
+
+        <tbody id="lineLoadSiteBody"></tbody>
+      </table>
+    </div>
+  `;
+
+  /*
+   * Site 그래프 바로 아래에 표시한다.
+   */
+  chartContainer.insertAdjacentElement(
+    'afterend',
+    panel
+  );
+}
+
+function renderLineLoadPanel(metric, siteRows = []) {
+  ensureLineLoadPanel();
+
+  const panel =
+    document.getElementById('lineLoadPanel');
+
+  const summary =
+    document.getElementById('lineLoadSummary');
+
+  const tbody =
+    document.getElementById('lineLoadSiteBody');
+
+  if (!panel || !summary || !tbody) {
+    return;
+  }
+
+  const topLines = (metric.topLines || [])
+    .slice(0, 8)
+    .map(item =>
+      `${item.line} ${item.personDays}인일`
+    )
+    .join(' · ');
+
+  summary.innerHTML = `
+    <div style="
+      display:grid;
+      grid-template-columns:repeat(
+        auto-fit,
+        minmax(135px, 1fr)
+      );
+      gap:10px;
+    ">
+      ${[
+        ['고유 라인', `${metric.uniqueLineCount || 0}개`],
+        [
+          '평균 담당 라인',
+          `${fmtHour(metric.averageLinesPerDay || 0)}개/인일`
+        ],
+        [
+          '복수라인 작업',
+          `${metric.multiLinePersonDays || 0}인일`
+        ],
+        [
+          '라인 추가 부하',
+          `+${fmtHour(metric.lineExtraHours || 0)}h`
+        ],
+        [
+          '기존 H/Day',
+          `${fmtHour(metric.hday || 0)}h`
+        ],
+        [
+          '보정 H/Day',
+          `${fmtHour(metric.adjustedHday || 0)}h`
+        ],
+        [
+          '보정 Util',
+          `${fmtPct(metric.adjustedUtil || 0)}%`
+        ]
+      ].map(([label, value]) => `
+        <div style="
+          padding:12px;
+          border:1px solid rgba(148,163,184,.18);
+          border-radius:10px;
+          background:rgba(30,41,59,.66);
+        ">
+          <div style="
+            color:#9fb2c7;
+            font-size:11px;
+          ">
+            ${label}
+          </div>
+
+          <div style="
+            margin-top:4px;
+            color:#f8fafc;
+            font-size:17px;
+            font-weight:900;
+          ">
+            ${value}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+
+    <div style="
+      margin-top:11px;
+      padding:10px 12px;
+      border-radius:9px;
+      background:rgba(30,41,59,.52);
+      color:#bfd0e4;
+      font-size:12px;
+      line-height:1.6;
+    ">
+      <b style="color:#e6f0ff;">주요 라인:</b>
+      ${topLines || '조회기간 내 유효한 라인 정보가 없습니다.'}
+    </div>
+  `;
+
+  tbody.innerHTML = siteRows.map(row => {
+    const rowTopLines = (row.topLines || [])
+      .slice(0, 4)
+      .map(item => `${item.line}(${item.personDays})`)
+      .join(', ');
+
+    const hasLineData =
+      Number(row.uniqueLineCount || 0) > 0 ||
+      Number(row.totalHours || 0) > 0;
+
+    if (!hasLineData) {
+      return '';
+    }
+
+    return `
+      <tr style="
+        border-bottom:1px solid rgba(148,163,184,.13);
+      ">
+        <td style="
+          padding:10px 9px;
+          font-weight:800;
+          color:#e6f0ff;
+          white-space:nowrap;
+        ">
+          ${row.key}
+        </td>
+
+        <td style="padding:10px 9px;text-align:right;">
+          ${row.workerCount || 0}명
+        </td>
+
+        <td style="padding:10px 9px;text-align:right;">
+          ${row.uniqueLineCount || 0}개
+        </td>
+
+        <td style="padding:10px 9px;text-align:right;">
+          ${fmtHour(row.averageLinesPerDay || 0)}
+        </td>
+
+        <td style="padding:10px 9px;text-align:right;">
+          ${row.multiLinePersonDays || 0}
+        </td>
+
+        <td style="padding:10px 9px;text-align:right;">
+          ${fmtHour(row.hday || 0)}h
+        </td>
+
+        <td style="
+          padding:10px 9px;
+          text-align:right;
+          color:#93c5fd;
+          font-weight:900;
+        ">
+          ${fmtHour(row.adjustedHday || 0)}h
+        </td>
+
+        <td style="
+          padding:10px 9px;
+          text-align:right;
+          color:#fbbf24;
+          font-weight:800;
+        ">
+          +${fmtHour(row.lineExtraHours || 0)}h
+        </td>
+
+        <td style="
+          padding:10px 9px;
+          text-align:right;
+          color:#86efac;
+          font-weight:800;
+        ">
+          ${fmtPct(row.adjustedUtil || 0)}%
+        </td>
+
+        <td style="
+          padding:10px 9px;
+          color:#bfd0e4;
+          white-space:nowrap;
+        ">
+          ${rowTopLines || '-'}
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  if (!tbody.innerHTML.trim()) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="10"
+            style="
+              padding:24px;
+              text-align:center;
+              color:#8294aa;
+            ">
+          조회기간에 유효한 라인 작업이력이 없습니다.
+        </td>
+      </tr>
+    `;
+  }
+}
+
+function ensureAvailabilityPanel() {
+  if (document.getElementById('workloadAvailabilityPanel')) return;
+
+  const siteCanvas = document.getElementById('siteCombo');
+  if (!siteCanvas) return;
+
+  const chartContainer =
+    siteCanvas.closest('.chart-card') ||
+    siteCanvas.parentElement;
+
+  if (!chartContainer?.parentElement) return;
+
+  const panel = document.createElement('section');
+  panel.id = 'workloadAvailabilityPanel';
+
+  panel.style.cssText = [
+    'margin:16px 0',
+    'padding:16px',
+    'border:1px solid rgba(148,163,184,.2)',
+    'border-radius:14px',
+    'background:rgba(15,23,42,.55)'
+  ].join(';');
+
+  panel.innerHTML = `
+    <div style="
+      display:flex;
+      flex-direction:column;
+      align-items:stretch;
+      gap:12px;
+      margin-bottom:14px;
+    ">
+      <div>
+        <div style="font-weight:800;color:#e6f0ff;font-size:15px;">
+          가용 인원 제외 내역
+        </div>
+        <div id="availabilitySummary"
+             style="margin-top:4px;color:#9fb2c7;font-size:12px;">
+          조회기간과 필터를 기준으로 계산합니다.
+        </div>
+      </div>
+
+      <div style="
+        width:100%;
+        padding:12px 14px;
+        border:1px solid rgba(96,165,250,.35);
+        border-radius:10px;
+        background:rgba(30,41,59,.75);
+      ">
+        <div style="
+          margin-bottom:10px;
+          font-weight:800;
+          color:#e6f0ff;
+        ">
+          Site별 고정 서류 인원 제외
+        </div>
+
+        <div id="manualFixedSiteInputs" style="
+          display:grid;
+          grid-template-columns:repeat(
+            auto-fit,
+            minmax(150px, 1fr)
+          );
+          gap:10px;
+        ">
+          ${SITE_KEYS.map(key => `
+            <label style="
+              display:flex;
+              align-items:center;
+              justify-content:space-between;
+              gap:8px;
+              padding:9px 10px;
+              border:1px solid rgba(148,163,184,.2);
+              border-radius:8px;
+              background:#0f172a;
+              color:#cfe0f5;
+            ">
+              <span style="font-size:12px;font-weight:700;">
+                ${key}
+              </span>
+
+              <span style="
+                display:flex;
+                align-items:center;
+                gap:5px;
+              ">
+                <input
+                  class="manual-fixed-site"
+                  data-site-key="${key}"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value="0"
+                  style="
+                    width:60px;
+                    padding:7px 8px;
+                    border-radius:7px;
+                    border:1px solid rgba(96,165,250,.55);
+                    background:#111827;
+                    color:#fff;
+                    font-weight:800;
+                    text-align:right;
+                  "
+                />
+                명
+              </span>
+            </label>
+          `).join('')}
+        </div>
+
+        <div style="
+          margin-top:9px;
+          color:#9fb2c7;
+          font-size:12px;
+        ">
+          각 Site 입력 인원 × 선택 기간 근무일수를 해당 Site 가용 인일에서 제외
+        </div>
+      </div>
+    </div>
+
+    <div style="overflow-x:auto;">
+      <table style="
+        width:100%;
+        min-width:760px;
+        border-collapse:collapse;
+        font-size:12px;
+        color:#d5e2f1;
+      ">
+        <thead>
+          <tr style="border-bottom:1px solid rgba(148,163,184,.25);">
+            <th style="padding:9px;text-align:left;">이름</th>
+            <th style="padding:9px;text-align:left;">소속</th>
+            <th style="padding:9px;text-align:left;">출장지</th>
+            <th style="padding:9px;text-align:left;">출장 사유</th>
+            <th style="padding:9px;text-align:left;">출장 기간</th>
+            <th style="padding:9px;text-align:right;">차감 인일</th>
+          </tr>
+        </thead>
+        <tbody id="businessTripTableBody">
+          <tr>
+            <td colspan="6"
+                style="padding:18px;text-align:center;color:#9fb2c7;">
+              조회된 출장자가 없습니다.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  chartContainer.insertAdjacentElement(
+    'afterend',
+    panel
+  );
+
+  document
+    .querySelectorAll('.manual-fixed-site')
+    .forEach(input => {
+      input.addEventListener('input', () => {
+        applyAndRender(false);
+      });
+    });
+}
+
+function readManualFixedBySite() {
+  const result = {};
+
+  document
+    .querySelectorAll('.manual-fixed-site')
+    .forEach(input => {
+      const key = String(
+        input.dataset.siteKey || ''
+      ).trim();
+
+      if (!key) return;
+
+      result[key] = Math.max(
+        0,
+        parseInt(input.value, 10) || 0
+      );
+    });
+
+  return result;
+}
+
+function countIncludedDays(startDate, endDate, utilMode) {
+  const start = String(startDate || '').slice(0, 10);
+  const end = String(endDate || '').slice(0, 10);
+
+  if (!start || !end || start > end) return 0;
+
+  const [sy, sm, sd] = start.split('-').map(Number);
+  const [ey, em, ed] = end.split('-').map(Number);
+
+  const current = new Date(sy, sm - 1, sd, 12, 0, 0, 0);
+  const last = new Date(ey, em - 1, ed, 12, 0, 0, 0);
+
+  let count = 0;
+
+  while (current <= last) {
+    const ymd = toYMDLocal(current);
+
+    if (includeByMode(ymd, utilMode)) {
+      count += 1;
+    }
+
+    current.setDate(current.getDate() + 1);
+  }
+
+  return count;
+}
+
+function renderBusinessTripTable({
+  startDate,
+  endDate,
+  group = '',
+  site = '',
+  utilMode = 'weekday',
+  metric = null
+} = {}) {
+  ensureAvailabilityPanel();
+
+  const body = document.getElementById(
+    'businessTripTableBody'
+  );
+
+  const summary = document.getElementById(
+    'availabilitySummary'
+  );
+
+  if (!body) return;
+
+  const start = String(startDate || '').slice(0, 10);
+  const end = String(endDate || '').slice(0, 10);
+
+  const targetGroup = String(group || '').trim();
+  const targetSite = String(site || '').trim();
+
+  const trips = (
+    workloadAvailability.businessTrips || []
+  )
+    .filter(trip => {
+      const tripStart =
+        String(trip.start_date || '').slice(0, 10);
+
+      const tripEnd =
+        String(trip.end_date || '').slice(0, 10);
+
+      if (!tripStart || !tripEnd) return false;
+      if (tripStart > end || tripEnd < start) return false;
+
+      if (
+        targetGroup &&
+        String(trip.group || '').trim() !== targetGroup
+      ) {
+        return false;
+      }
+
+      if (
+        targetSite &&
+        String(trip.site || '').trim() !== targetSite
+      ) {
+        return false;
+      }
+
+      return true;
+    })
+    .map(trip => {
+      const overlapStart =
+        String(trip.start_date).slice(0, 10) > start
+          ? String(trip.start_date).slice(0, 10)
+          : start;
+
+      const overlapEnd =
+        String(trip.end_date).slice(0, 10) < end
+          ? String(trip.end_date).slice(0, 10)
+          : end;
+
+      return {
+        ...trip,
+        deductedDays: countIncludedDays(
+          overlapStart,
+          overlapEnd,
+          utilMode
+        )
+      };
+    })
+    .filter(trip => trip.deductedDays > 0)
+    .sort((a, b) => {
+      const siteCompare = `${a.group}-${a.site}`
+        .localeCompare(`${b.group}-${b.site}`);
+
+      if (siteCompare !== 0) return siteCompare;
+
+      return String(a.engineer_name || '')
+        .localeCompare(String(b.engineer_name || ''));
+    });
+
+  if (!trips.length) {
+    body.innerHTML = `
+      <tr>
+        <td colspan="6"
+            style="padding:18px;text-align:center;color:#9fb2c7;">
+          선택 기간에 차감된 출장자가 없습니다.
+        </td>
+      </tr>
+    `;
+  } else {
+    body.innerHTML = trips.map(trip => `
+      <tr style="border-bottom:1px solid rgba(148,163,184,.12);">
+        <td style="padding:9px;">
+          ${trip.engineer_name || '-'}
+        </td>
+        <td style="padding:9px;">
+          ${trip.group || '-'} / ${trip.site || '-'}
+        </td>
+        <td style="padding:9px;">
+          ${
+            [
+              trip.country,
+              trip.city,
+              trip.customer
+            ].filter(Boolean).join(' / ') || '-'
+          }
+        </td>
+        <td style="padding:9px;">
+          ${
+            [
+              trip.trip_reason,
+              trip.equipment
+            ].filter(Boolean).join(' / ') || '-'
+          }
+        </td>
+        <td style="padding:9px;">
+          ${trip.start_date} ~ ${trip.end_date}
+        </td>
+        <td style="padding:9px;text-align:right;font-weight:700;">
+          ${fmtHour(trip.deductedDays)}
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  if (summary && metric) {
+    summary.textContent =
+      `출장 ${trips.length}명/건 · ` +
+      `출장 차감 ${fmtHour(metric.tripPersonDays)}인일 · ` +
+      `서류 차감 ${fmtHour(metric.fixedPersonDays)}인일 · ` +
+      `실제 가용 ${fmtHour(metric.personDays)}인일`;
+  }
 }
 
 function wireStaticUI(){
@@ -914,7 +2399,23 @@ function wireStaticUI(){
 // Main flow
 // ===============================
 async function run(){
-  allLogs = await loadWorkLogs();
+  const [logs, engineers, availability] = await Promise.all([
+    loadWorkLogs(),
+    loadWorkloadEngineers(),
+    loadWorkloadAvailability()
+  ]);
+
+  allLogs = logs;
+  workloadEngineers = engineers;
+  workloadAvailability = availability;
+
+  console.log('[WORKLOAD AVAILABILITY]', {
+    engineers: workloadEngineers.length,
+    businessTrips: workloadAvailability.businessTrips.length,
+    fixedExclusions: workloadAvailability.fixedExclusions.length
+  });
+
+  ensureAvailabilityPanel();
   setCalendarToCurrentMonth();
   applyAndRender(false);
 }
@@ -995,11 +2496,26 @@ function applyAndRender(keepCalMonth=false){
     group: group || null, site: site || null
   });
 
+  const manualFixedBySite =
+    readManualFixedBySite();
+
   // KPI
-  const dStd = (finalStart && finalEnd) ? countDaysByMode(finalStart, finalEnd, utilMode) : 0;
-  const workerHours = aggregateWorkerHoursFull(filtered, toggles);
-  const hday = weightedHDay(workerHours, dStd);
-  const utilPct = (dStd > 0 && baseHours > 0) ? (hday / baseHours) * 100 : NaN;
+  const metric = calculateKpiPersonDayMetrics({
+    logs: filtered,
+    toggles,
+    startDate: finalStart,
+    endDate: finalEnd,
+    utilMode,
+    group,
+    site,
+    baseHours,
+    manualFixedBySite
+  });
+
+  const dStd = metric.workDays;
+  const workerHours = metric.workerHours;
+  const hday = metric.hday;
+  const utilPct = metric.util;
   
 
   // KPI 출력
@@ -1008,23 +2524,54 @@ function applyAndRender(keepCalMonth=false){
                   : utilMode === 'holiday' ? '공휴일 기준'
                   : '전체일 기준';
   document.getElementById("kpiHDayDetail").textContent = dStd > 0
-    ? `Σ(h²/d)/Σh • ${modeLabel} • 기준 ${baseHours}h`
+    ? `총 작업자시간 ÷ 실제 가용 인일 • 재직 ${fmtHour(metric.grossPersonDays)} - 출장 ${fmtHour(metric.tripPersonDays)} - 서류 ${fmtHour(metric.fixedPersonDays)} • 라인 보정 ${fmtHour(metric.adjustedHday)}h/Day (${fmtPct(metric.adjustedUtil)}%) • ${modeLabel} • 기준 ${baseHours}h`
     : "기간을 선택하거나 자동 범위 사용";
   document.getElementById("kpiUtil").textContent = (dStd > 0 && isFinite(utilPct)) ? `${fmtPct(utilPct)}%` : "-";
-  document.getElementById("kpiWorkers").textContent = workerHours.length;
+  document.getElementById("kpiWorkers").textContent = metric.workerCount;
   document.getElementById("kpiTotalHours").textContent = fmtHour(workerHours.reduce((a,[,h])=>a+h,0));
-  document.getElementById("kpiDstd").textContent = dStd || "-";
+  document.getElementById("kpiDstd").textContent = metric.personDays > 0 ? fmtHour(metric.personDays) : "-";
+
+  renderBusinessTripTable({
+    startDate: finalStart,
+    endDate: finalEnd,
+    group,
+    site,
+    utilMode,
+    metric
+  });
 
   // 그래프(사이트/주차)
-  const siteRows   = computeSiteMetrics(filtered, dStd, toggles, baseHours);
-  const weeklyRows = computeWeeklyMetrics(filtered, toggles, utilMode, baseHours);
+  const siteRows = computeSiteMetrics(
+    filtered,
+    finalStart,
+    finalEnd,
+    toggles,
+    utilMode,
+    baseHours,
+    manualFixedBySite
+  );
+  const weeklyRows = computeWeeklyMetrics(
+    filtered,
+    toggles,
+    utilMode,
+    baseHours,
+    group,
+    site,
+    finalStart,
+    finalEnd
+  );
   upsertSiteCombo(document.getElementById('siteCombo'), siteRows);
   upsertWeeklyCombo(document.getElementById('weeklyCombo'), weeklyRows);
+
+  renderLineLoadPanel(
+    metric,
+    siteRows
+  );
 
   // 달력
   const endForCalendar = inputEnd || finalEnd;
   if(!keepCalMonth && endForCalendar) setCalendarByEndDate(endForCalendar);
-  buildCalendar(filtered, toggles, utilMode, baseHours);
+  buildCalendar(filtered, toggles, utilMode, baseHours, group, site, manualFixedBySite);
 
   // 달력 클릭 -> 모달 (날짜만 전달하고 내부에서 재계산)
   document.querySelectorAll('#calendarGrid .cal-cell').forEach(cell=>{
@@ -1043,12 +2590,18 @@ function applyAndRender(keepCalMonth=false){
 // ===============================
 // Range Helpers / Reset
 // ===============================
-function setRecent30Dates(){
+function setRecent30Dates() {
   const end = new Date();
-  const start = new Date();
-  start.setDate(end.getDate() - 29);
-  document.getElementById("startDate").value = toYMDLocal(start);
-  document.getElementById("endDate").value   = toYMDLocal(end);
+  end.setHours(12, 0, 0, 0);
+
+  const start = new Date(end);
+  start.setDate(start.getDate() - 29);
+
+  const startEl = document.getElementById('startDate');
+  const endEl = document.getElementById('endDate');
+
+  if (startEl) startEl.value = toYMDLocal(start);
+  if (endEl) endEl.value = toYMDLocal(end);
 }
 function setRecent3mDates(){
   const end = new Date();

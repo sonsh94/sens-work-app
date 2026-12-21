@@ -8,6 +8,7 @@
   <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2"></script>
+  <script defer src="/js/session-expiry-guard.js"></script>
 </head>
 <body>
         <nav>
@@ -157,11 +158,11 @@
 
         <!-- KPI -->
         <div class="kpis">
-          <div class="kpi"><div class="label">H/Day (가중 평균)</div><div class="value" id="kpiHDay">-</div><div class="sublabel" id="kpiHDayDetail">Σ(h²/d)/Σh</div></div>
+          <div class="kpi"><div class="label">가용 인일당 투입시간</div><div class="value" id="kpiHDay">-</div><div class="sublabel" id="kpiHDayDetail">총 작업자시간 ÷ 실제 가용 인일</div></div>
           <div class="kpi">
-            <div class="label">가동율(%)</div>
+            <div class="label">목표 업무부하율(%)</div>
             <div class="value" id="kpiUtil">-</div>
-            <div class="sublabel">H/Day ÷ <span id="kpiBase">4</span> × 100%</div>
+            <div class="sublabel">가용 인일당 투입시간 ÷ <span id="kpiBase">4</span> × 100%</div>
           </div>
 
           <div class="kpi"><div class="label">작업자 수</div><div class="value" id="kpiWorkers">-</div><div class="sublabel">선택 기간 내 유효 인원</div></div>
@@ -251,7 +252,7 @@
     </div>
   </div>
 
-  <script src="./js/workload.js"></script>
+  <script src="./js/workload.js?v=transport-eb70e67b42"></script>
       <script defer src="./js/logoutTimer.js"></script>
 <script>
 document.addEventListener("DOMContentLoaded", function() {
