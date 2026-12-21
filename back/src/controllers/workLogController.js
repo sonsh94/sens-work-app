@@ -413,3 +413,74 @@ exports.rejectPendingWorkLog = async (req, res) => {
     res.status(500).json({ error: '반려 처리 오류' });
   }
 };
+
+
+/**
+ * GET /workload/logs
+ * 기존 work_log + 신규 MyWorks 승인완료 작업자별 이력
+ */
+exports.getWorkloadLogs = async (req, res) => {
+  try {
+    const rows = await workLogDao.getWorkloadLogs();
+    return res.json(rows);
+  } catch (error) {
+    console.error('[WORKLOAD] getWorkloadLogs error:', error);
+    return res.status(500).json({
+      isSuccess: false,
+      message: error.message
+    });
+  }
+};
+
+
+/**
+ * GET /workload/engineers
+ * Workload 가동률 분모 계산용 인원 마스터
+ */
+exports.getWorkloadEngineers = async (req, res) => {
+  try {
+    const rows = await workLogDao.getWorkloadEngineers();
+
+    return res.json({
+      isSuccess: true,
+      rows
+    });
+  } catch (error) {
+    console.error(
+      '[WORKLOAD] getWorkloadEngineers error:',
+      error
+    );
+
+    return res.status(500).json({
+      isSuccess: false,
+      message: error.message
+    });
+  }
+};
+
+/**
+ * GET /workload/availability
+ * 출장 및 고정 서류업무 인일 차감 정보
+ */
+exports.getWorkloadAvailability = async (req, res) => {
+  try {
+    const result = await workLogDao.getWorkloadAvailability();
+
+    return res.json({
+      isSuccess: true,
+      businessTrips: result.businessTrips,
+      fixedExclusions: result.fixedExclusions
+    });
+  } catch (error) {
+    console.error(
+      '[WORKLOAD] getWorkloadAvailability error:',
+      error
+    );
+
+    return res.status(500).json({
+      isSuccess: false,
+      message: error.message
+    });
+  }
+};
+

@@ -161,14 +161,55 @@ function includeByMode(ymd, utilMode) {
   return dayCategory(ymd) === utilMode;
 }
 
-// 국내 가용인원 워크로드 화면이므로 해외 사이트 작업은 분자에서 제외한다.
-const SITE_KEYS = ['PEE1-PT','PEE1-HS','PEE1-IC','PEE1-CJ','PEE2-PT','PEE2-HS','PSKH-PSKH'];
-const DOMESTIC_SITE_KEYS = new Set(SITE_KEYS);
-function workloadSiteKey(row) {
-  return `${String(row?.group || '').trim()}-${String(row?.site || '').trim()}`;
+// 국내 가용인원 워크로드 분류. 배열 순서가 화면 표시 순서다.
+const WORKLOAD_CATEGORIES = [
+  { key: 'SUPRA_PT', label: 'SUPRA PT', groups: ['PEE1'], sites: ['PT'] },
+  { key: 'SUPRA_HS', label: 'SUPRA HS', groups: ['PEE1'], sites: ['HS'] },
+  { key: 'CJ', label: 'CJ', groups: ['PEE1', 'PEE2'], sites: ['CJ'] },
+  { key: 'IC', label: 'IC', groups: ['PEE1', 'PEE2'], sites: ['IC'] },
+  { key: 'PRECIA', label: 'PRECIA', groups: ['PEE1', 'PEE2'], sites: ['PT', 'HS', 'CJ', 'IC'] },
+  { key: 'INTEGER_HS', label: 'INTEGER HS', groups: ['PEE2'], sites: ['HS'] },
+  { key: 'INTEGER_PT', label: 'INTEGER PT', groups: ['PEE2'], sites: ['PT'] },
+  { key: 'PSKH', label: 'PSKH', groups: ['PSKH'], sites: ['PSKH', 'PT', 'HS', 'CJ', 'IC'] }
+];
+
+const SITE_KEYS = WORKLOAD_CATEGORIES.map(category => category.key);
+const categoryByKey = key =>
+  WORKLOAD_CATEGORIES.find(category => category.key === key) || null;
+const normalizedEquipment = value =>
+  String(value || '').trim().toUpperCase().replace(/\s+/g, '_');
+
+function baseWorkloadCategory(row) {
+  const group = String(row?.group || '').trim().toUpperCase();
+  const site = String(row?.site || '').trim().toUpperCase();
+
+  if (group === 'PSKH') return 'PSKH';
+  if (site === 'CJ' && ['PEE1', 'PEE2'].includes(group)) return 'CJ';
+  if (site === 'IC' && ['PEE1', 'PEE2'].includes(group)) return 'IC';
+  if (group === 'PEE1' && site === 'PT') return 'SUPRA_PT';
+  if (group === 'PEE1' && site === 'HS') return 'SUPRA_HS';
+  if (group === 'PEE2' && site === 'HS') return 'INTEGER_HS';
+  if (group === 'PEE2' && site === 'PT') return 'INTEGER_PT';
+  return null;
 }
+
+function classifyWorkLog(row) {
+  if (normalizedEquipment(row?.equipment_type).startsWith('PRECIA')) {
+    return 'PRECIA';
+  }
+  return baseWorkloadCategory(row);
+}
+
+function classifyWorkloadEngineer(engineer) {
+  // 복수설비가 아닌 주설비를 기준으로 가용인원을 한 분류에만 배정한다.
+  if (normalizedEquipment(engineer?.main_equipment).startsWith('PRECIA')) {
+    return 'PRECIA';
+  }
+  return baseWorkloadCategory(engineer);
+}
+
 function isDomesticWorkLog(row) {
-  return DOMESTIC_SITE_KEYS.has(workloadSiteKey(row));
+  return Boolean(classifyWorkLog(row));
 }
 // 선택 모드의 일수 카운트
 function countDaysByMode(startYMD, endYMD, utilMode) {
@@ -459,6 +500,7 @@ function calculateKpiPersonDayMetrics({
   utilMode = 'weekday',
   group = '',
   site = '',
+  category = '',
   baseHours = 8,
   workDays = null,
   manualFixedBySite = {}
@@ -533,8 +575,14 @@ function calculateKpiPersonDayMetrics({
 
   const targetGroup = String(group || '').trim();
   const targetSite = String(site || '').trim();
+  const targetCategory = String(category || '').trim();
 
   const engineers = workloadEngineers.filter(engineer => {
+    const engineerCategory = classifyWorkloadEngineer(engineer);
+
+    if (!engineerCategory) return false;
+    if (targetCategory && engineerCategory !== targetCategory) return false;
+
     if (
       targetGroup &&
       String(engineer.group || '').trim() !== targetGroup
@@ -676,13 +724,25 @@ function calculateKpiPersonDayMetrics({
   const selectedManualFixedCount = Object.entries(
     manualFixedBySite || {}
   ).reduce((sum, [key, rawCount]) => {
-    const [inputGroup, inputSite] = String(key).split('-');
+    const inputCategory = categoryByKey(String(key));
 
-    if (targetGroup && inputGroup !== targetGroup) {
+    if (!inputCategory) return sum;
+
+    if (targetCategory && inputCategory.key !== targetCategory) {
       return sum;
     }
 
-    if (targetSite && inputSite !== targetSite) {
+    if (
+      targetGroup &&
+      !inputCategory.groups.includes(targetGroup)
+    ) {
+      return sum;
+    }
+
+    if (
+      targetSite &&
+      !inputCategory.sites.includes(targetSite)
+    ) {
       return sum;
     }
 
@@ -754,12 +814,9 @@ function computeSiteMetrics(
   baseHours,
   manualFixedBySite = {}
 ) {
-  return SITE_KEYS.map(key => {
-    const [group, site] = key.split('-');
-
+  return WORKLOAD_CATEGORIES.map(category => {
     const subset = logs.filter(row =>
-      String(row.group || '').trim() === group &&
-      String(row.site || '').trim() === site
+      classifyWorkLog(row) === category.key
     );
 
     const metric = calculateKpiPersonDayMetrics({
@@ -768,14 +825,14 @@ function computeSiteMetrics(
       startDate,
       endDate,
       utilMode,
-      group,
-      site,
+      category: category.key,
       baseHours,
       manualFixedBySite
     });
 
     return {
-      key,
+      key: category.label,
+      category: category.key,
       util: metric.util,
       hday: metric.hday,
       personDays: metric.personDays,
@@ -1176,7 +1233,7 @@ function computeYAxisMax(values){
 }
 
 function upsertSiteCombo(canvas, rows) {
-  const labels   = SITE_KEYS;
+  const labels   = siteRows.map(row => row.key);
   const utilVals = labels.map(k => rows.find(r=>r.key===k)?.util || 0);
   const hdayVals = labels.map(k => rows.find(r=>r.key===k)?.hday || 0);
   const yMax     = computeYAxisMax(utilVals);
@@ -2045,7 +2102,7 @@ function ensureAvailabilityPanel() {
           font-weight:800;
           color:#e6f0ff;
         ">
-          Site별 고정 서류 인원 제외
+          분류별 고정 서류 인원 제외
         </div>
 
         <div id="manualFixedSiteInputs" style="
@@ -2056,7 +2113,7 @@ function ensureAvailabilityPanel() {
           );
           gap:10px;
         ">
-          ${SITE_KEYS.map(key => `
+          ${WORKLOAD_CATEGORIES.map(category => `
             <label style="
               display:flex;
               align-items:center;
@@ -2069,7 +2126,7 @@ function ensureAvailabilityPanel() {
               color:#cfe0f5;
             ">
               <span style="font-size:12px;font-weight:700;">
-                ${key}
+                ${category.label}
               </span>
 
               <span style="
@@ -2079,7 +2136,7 @@ function ensureAvailabilityPanel() {
               ">
                 <input
                   class="manual-fixed-site"
-                  data-site-key="${key}"
+                  data-site-key="${category.key}"
                   type="number"
                   min="0"
                   step="1"

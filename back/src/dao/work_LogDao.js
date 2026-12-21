@@ -611,3 +611,514 @@ exports.rejectPendingWorkLog = async (id, approver, note) => {
     connection.release();
   }
 };
+
+
+/**
+ * workload 전용 통합 작업이력
+ *
+ * 1) 기존 work_log 이력 전체 유지
+ * 2) wl_event 중 legacy_id가 없는 APPROVED 이력만 추가
+ * 3) 신규 이력은 wl_worker 작업자별 시간 기준
+ * 4) 동일 이벤트/동일 작업자 중복 행은 MAX 시간으로 1회 반영
+ * 5) 미래 날짜는 제외
+ */
+exports.getWorkloadLogs = async () => {
+  const connection = await pool.getConnection();
+
+  try {
+    const [legacyRows] = await connection.query(`
+      SELECT
+        id,
+        task_name,
+        task_date,
+        task_man,
+        \`group\`,
+        site,
+        \`line\`,
+        equipment_type,
+        warranty,
+        equipment_name,
+        status,
+        task_description,
+        task_cause,
+        task_result,
+        SOP,
+        tsguide,
+        work_type,
+        work_type2,
+        setup_item,
+        maint_item,
+        transfer_item,
+        task_duration,
+        start_time,
+        end_time,
+        none_time,
+        move_time,
+        task_maint,
+        ems,
+        'LEGACY' AS workload_source
+      FROM work_log
+      ORDER BY task_date DESC, id DESC
+    `);
+
+    const [myworksRows] = await connection.query(`
+      SELECT
+        CONCAT('WL-', x.event_id, '-', x.engineer_name) AS id,
+        x.task_name,
+        x.task_date,
+
+        CONCAT(
+          x.engineer_name,
+          '(',
+          x.worker_role,
+          ')'
+        ) AS task_man,
+
+        x.\`group\`,
+        x.site,
+        x.\`line\`,
+        x.equipment_type,
+        x.warranty,
+        x.equipment_name,
+        x.status,
+        x.task_description,
+        x.task_cause,
+        x.task_result,
+        x.SOP,
+        x.tsguide,
+        x.work_type,
+        x.work_type2,
+        x.setup_item,
+
+        NULL AS maint_item,
+        NULL AS transfer_item,
+
+        SEC_TO_TIME(
+          GREATEST(0, x.task_duration_min) * 60
+        ) AS task_duration,
+
+        x.start_time,
+        x.end_time,
+        x.none_time,
+        x.move_time,
+
+        NULL AS task_maint,
+        x.ems,
+        'MYWORKS' AS workload_source
+
+      FROM (
+        SELECT
+          e.id AS event_id,
+          e.task_name,
+          e.task_date,
+          e.\`group\`,
+          e.site,
+          e.\`line\`,
+          e.equipment_type,
+          e.warranty,
+          e.equipment_name,
+          e.status,
+          e.task_description,
+          e.task_cause,
+          e.task_result,
+          e.SOP,
+          e.tsguide,
+          e.work_type,
+          e.work_type2,
+          e.setup_item,
+          e.ems,
+
+          eng.name AS engineer_name,
+
+          CASE
+            WHEN SUM(w.role = 'main') > 0 THEN 'main'
+            WHEN SUM(w.role = 'support') > 0 THEN 'support'
+            ELSE 'observer'
+          END AS worker_role,
+
+          MAX(COALESCE(w.task_duration, 0)) AS task_duration_min,
+          MIN(w.start_time) AS start_time,
+          MAX(w.end_time) AS end_time,
+          MAX(COALESCE(w.none_time, 0)) AS none_time,
+          MAX(COALESCE(w.move_time, 0)) AS move_time
+
+        FROM wl_event e
+        INNER JOIN wl_worker w
+          ON w.event_id = e.id
+        INNER JOIN engineer eng
+          ON eng.legacy_id = w.userdb_id
+
+        WHERE e.legacy_id IS NULL
+          AND e.approval_status = 'APPROVED'
+          AND e.task_date IS NOT NULL
+          AND e.task_date <= CURDATE()
+          AND w.userdb_id IS NOT NULL
+          AND eng.name IS NOT NULL
+          AND TRIM(eng.name) <> ''
+          AND (
+                eng.resigned_at IS NULL
+                OR DATE(eng.resigned_at) > CURDATE()
+              )
+          AND UPPER(
+                REPLACE(
+                  REPLACE(TRIM(eng.company), ' ', ''),
+                  '＆',
+                  '&'
+                )
+              ) IN ('SE&S', 'SE&I')
+
+        GROUP BY
+          e.id,
+          e.task_name,
+          e.task_date,
+          e.\`group\`,
+          e.site,
+          e.\`line\`,
+          e.equipment_type,
+          e.warranty,
+          e.equipment_name,
+          e.status,
+          e.task_description,
+          e.task_cause,
+          e.task_result,
+          e.SOP,
+          e.tsguide,
+          e.work_type,
+          e.work_type2,
+          e.setup_item,
+          e.ems,
+          eng.id,
+          eng.name
+      ) x
+
+      ORDER BY x.task_date DESC, x.event_id DESC
+    `);
+
+    /*
+     * LEGACY work_log.task_man은 한 행에 여러 작업자가
+     * '이름(main), 이름(support)' 형태로 저장되어 있다.
+     *
+     * 행 전체를 제외하면 정상 작업자 이력도 함께 사라지므로,
+     * 현재 engineer 마스터에서 사내 회사(SE&S/SE&I)로 확인되는
+     * 정확한 이름만 task_man에 남긴다.
+     */
+    const [internalEngineers] = await connection.query(`
+      SELECT DISTINCT TRIM(name) AS name
+      FROM engineer
+      WHERE name IS NOT NULL
+        AND TRIM(name) <> ''
+        AND (
+              resigned_at IS NULL
+              OR DATE(resigned_at) > CURDATE()
+            )
+        AND UPPER(
+              REPLACE(
+                REPLACE(TRIM(company), ' ', ''),
+                '＆',
+                '&'
+              )
+            ) IN ('SE&S', 'SE&I')
+    `);
+
+    const internalNameSet = new Set(
+      internalEngineers
+        .map(row => String(row.name || '').trim())
+        .filter(Boolean)
+    );
+
+    function filterLegacyTaskMan(taskMan) {
+      const tokens = String(taskMan || '')
+        .split(',')
+        .map(token => token.trim())
+        .filter(Boolean);
+
+      const validTokens = tokens.filter(token => {
+        /*
+         * 예:
+         *   '정대환(main)'    -> '정대환'
+         *   '김민규(support)' -> '김민규'
+         */
+        const matched = token.match(/^(.*?)\s*\((main|support|observer)\)\s*$/i);
+
+        const workerName = String(
+          matched ? matched[1] : token
+        ).trim();
+
+        return internalNameSet.has(workerName);
+      });
+
+      return validTokens.join(', ');
+    }
+
+    const filteredLegacyRows = legacyRows
+      .map(row => ({
+        ...row,
+        task_man: filterLegacyTaskMan(row.task_man)
+      }))
+      /*
+       * 타업체·오기 이름만 있었던 LEGACY 행은 제거한다.
+       * 정상 사내 작업자가 한 명이라도 남으면 행은 유지한다.
+       */
+      .filter(row => String(row.task_man || '').trim() !== '');
+
+    return [...filteredLegacyRows, ...myworksRows].sort((a, b) => {
+      const dateCompare = String(b.task_date || '')
+        .localeCompare(String(a.task_date || ''));
+
+      if (dateCompare !== 0) return dateCompare;
+
+      return String(b.id || '').localeCompare(String(a.id || ''));
+    });
+
+  } catch (err) {
+    throw new Error(`Error retrieving workload logs: ${err.message}`);
+  } finally {
+    connection.release();
+  }
+};
+
+
+/**
+ * Workload 가동률 분모 계산용 엔지니어 마스터
+ *
+ * - 기존 /workload/logs와 완전히 분리
+ * - 조회 기간은 프론트에서 입사일/퇴사일과 교차 계산
+ * - 사내 SE&S / SE&I 인원만 반환
+ * - 퇴사자도 과거 재직기간 계산을 위해 반환
+ */
+exports.getWorkloadEngineers = async () => {
+  const connection = await pool.getConnection();
+
+  try {
+    const [rows] = await connection.query(`
+      SELECT
+        e.id AS engineer_id,
+        e.legacy_id,
+        TRIM(e.name) AS engineer_name,
+        e.company,
+        e.\`group\`,
+        e.site,
+        UPPER(
+          TRIM(
+            COALESCE(
+              main_eq.eq_code,
+              main_eq.eq_name,
+              ''
+            )
+          )
+        ) AS main_equipment,
+        UPPER(
+          TRIM(
+            COALESCE(
+              multi_eq.eq_code,
+              multi_eq.eq_name,
+              ''
+            )
+          )
+        ) AS multi_equipment,
+        DATE_FORMAT(e.hire_date, '%Y-%m-%d') AS hire_date,
+        DATE_FORMAT(e.resigned_at, '%Y-%m-%d') AS resigned_at,
+        e.role
+      FROM engineer e
+      LEFT JOIN eq_master main_eq
+        ON main_eq.id = e.main_eq_id
+      LEFT JOIN eq_master multi_eq
+        ON multi_eq.id = e.multi_eq_id
+      WHERE e.name IS NOT NULL
+        AND TRIM(e.name) <> ''
+        AND e.hire_date IS NOT NULL
+        AND UPPER(
+              REPLACE(
+                REPLACE(TRIM(COALESCE(e.company, '')), ' ', ''),
+                '＆',
+                '&'
+              )
+            ) IN ('SE&S', 'SE&I')
+        AND COALESCE(e.headcount_included, 0) = 1
+      ORDER BY
+        e.\`group\`,
+        e.site,
+        e.name,
+        e.id
+    `);
+
+    return rows;
+  } catch (error) {
+    throw new Error(
+      `Error retrieving workload engineers: ${error.message}`
+    );
+  } finally {
+    connection.release();
+  }
+};
+
+/**
+ * Workload 실제 가용 인일 차감 정보
+ *
+ * - 출장: BUSINESS_TRIP
+ * - 고정 서류 업무: workload_fixed_exclusion
+ * - 휴가는 반영하지 않음
+ * - 날짜별 중복 차감 방지는 프론트 계산 단계에서 수행
+ */
+exports.getWorkloadAvailability = async () => {
+  const connection = await pool.getConnection();
+
+  try {
+    /*
+     * BUSINESS_TRIP과 engineer의 collation이 서로 다르므로
+     * SQL 문자열 JOIN 대신 각각 조회한 뒤 Node.js에서 매칭한다.
+     */
+    const [tripRows] = await connection.query(`
+      SELECT
+        id AS business_trip_id,
+        TRIM(NAME) AS engineer_name,
+        COMPANY AS trip_company,
+        TRIM(\`GROUP\`) AS engineer_group,
+        TRIM(SITE) AS engineer_site,
+        DATE_FORMAT(START_DATE, '%Y-%m-%d') AS start_date,
+        DATE_FORMAT(END_DATE, '%Y-%m-%d') AS end_date,
+        COUNTRY AS country,
+        CITY AS city,
+        CUSTOMER AS customer,
+        EQUIPMENT AS equipment,
+        TRIP_REASON AS trip_reason
+      FROM BUSINESS_TRIP
+      WHERE START_DATE IS NOT NULL
+        AND END_DATE IS NOT NULL
+        AND END_DATE >= START_DATE
+      ORDER BY
+        START_DATE,
+        \`GROUP\`,
+        SITE,
+        NAME
+    `);
+
+    const [tripEngineers] = await connection.query(`
+      SELECT
+        e.id AS engineer_id,
+        e.legacy_id,
+        TRIM(e.name) AS engineer_name,
+        e.company,
+        TRIM(e.\`group\`) AS engineer_group,
+        TRIM(e.site) AS engineer_site
+      FROM engineer e
+      WHERE e.name IS NOT NULL
+        AND TRIM(e.name) <> ''
+        AND COALESCE(e.headcount_included, 0) = 1
+    `);
+
+    const normalizeKey = value =>
+      String(value ?? '').trim().toLowerCase();
+
+    const normalizeCompany = value =>
+      String(value ?? '')
+        .trim()
+        .replace(/\s+/g, '')
+        .replace(/＆/g, '&')
+        .toUpperCase();
+
+    const engineerMap = new Map();
+
+    for (const engineer of tripEngineers) {
+      if (!['SE&S', 'SE&I'].includes(
+        normalizeCompany(engineer.company)
+      )) {
+        continue;
+      }
+
+      const key = [
+        normalizeKey(engineer.engineer_name),
+        normalizeKey(engineer.engineer_group),
+        normalizeKey(engineer.engineer_site)
+      ].join('|');
+
+      if (!engineerMap.has(key)) {
+        engineerMap.set(key, engineer);
+      }
+    }
+
+    const businessTrips = tripRows
+      .map(trip => {
+        const key = [
+          normalizeKey(trip.engineer_name),
+          normalizeKey(trip.engineer_group),
+          normalizeKey(trip.engineer_site)
+        ].join('|');
+
+        const engineer = engineerMap.get(key);
+
+        if (!engineer) {
+          return null;
+        }
+
+        return {
+          engineer_id: engineer.engineer_id,
+          legacy_id: engineer.legacy_id,
+          engineer_name: engineer.engineer_name,
+          company: engineer.company,
+          group: engineer.engineer_group,
+          site: engineer.engineer_site,
+          start_date: trip.start_date,
+          end_date: trip.end_date,
+          country: trip.country,
+          city: trip.city,
+          customer: trip.customer,
+          equipment: trip.equipment,
+          trip_reason: trip.trip_reason,
+          exclusion_ratio: 1,
+          exclusion_type: 'BUSINESS_TRIP'
+        };
+      })
+      .filter(Boolean);
+
+    const [fixedExclusions] = await connection.query(`
+      SELECT
+        e.id AS engineer_id,
+        e.legacy_id,
+        TRIM(e.name) AS engineer_name,
+        e.company,
+        e.\`group\`,
+        e.site,
+        DATE_FORMAT(wfe.start_date, '%Y-%m-%d') AS start_date,
+        DATE_FORMAT(wfe.end_date, '%Y-%m-%d') AS end_date,
+        CAST(wfe.exclusion_ratio AS DECIMAL(4,3))
+          AS exclusion_ratio,
+        wfe.reason,
+        'FIXED_DOCUMENT' AS exclusion_type
+      FROM workload_fixed_exclusion wfe
+      INNER JOIN engineer e
+        ON e.id = wfe.engineer_id
+      WHERE wfe.is_active = 1
+        AND wfe.start_date IS NOT NULL
+        AND wfe.end_date IS NOT NULL
+        AND wfe.end_date >= wfe.start_date
+        AND e.name IS NOT NULL
+        AND TRIM(e.name) <> ''
+        AND UPPER(
+              REPLACE(
+                REPLACE(TRIM(COALESCE(e.company, '')), ' ', ''),
+                '＆',
+                '&'
+              )
+            ) IN ('SE&S', 'SE&I')
+        AND COALESCE(e.headcount_included, 0) = 1
+      ORDER BY
+        wfe.start_date,
+        e.\`group\`,
+        e.site,
+        e.name
+    `);
+
+    return {
+      businessTrips,
+      fixedExclusions
+    };
+  } catch (error) {
+    throw new Error(
+      `Error retrieving workload availability: ${error.message}`
+    );
+  } finally {
+    connection.release();
+  }
+};
+
