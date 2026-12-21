@@ -1,4 +1,3 @@
-Attempting to perform the InitializeDefaultDrives operation on the 'FileSystem' provider failed.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -50,4 +49,3 @@ test('ISO 2자리 국가 코드는 국기와 함께 표시한다', () => {
   assert.equal(countryLabel('be'), '🇧🇪 BE');
   assert.equal(countryLabel('Belgium'), 'Belgium');
 });
-
