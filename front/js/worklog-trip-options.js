@@ -1,4 +1,3 @@
-Attempting to perform the InitializeDefaultDrives operation on the 'FileSystem' provider failed.
 (function (root, factory) {
   const api = factory();
 
@@ -114,4 +113,3 @@ Attempting to perform the InitializeDefaultDrives operation on the 'FileSystem' 
     uniqueSorted,
   };
 });
-
