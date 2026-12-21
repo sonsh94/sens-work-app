@@ -184,6 +184,47 @@ test('PRECIA 가용인원은 복수설비가 아니라 주설비로 분류한다
   assert.deepEqual(Array.from(categories), ['PRECIA', 'INTEGER_PT']);
 });
 
+test('사이트 분류 그래프는 전달받은 행으로 생성한다', () => {
+  context.__canvas = {
+    height: 190,
+    getContext() {
+      return {
+        createLinearGradient() {
+          return { addColorStop() {} };
+        }
+      };
+    }
+  };
+  context.__siteRows = [
+    { key: 'SUPRA PT', util: 80, hday: 3.2 },
+    { key: 'PRECIA', util: 70, hday: 2.8 }
+  ];
+
+  assert.doesNotThrow(() => {
+    vm.runInContext(
+      'upsertSiteCombo(__canvas, __siteRows)',
+      context
+    );
+  });
+});
+
+test('날짜가 비어 있으면 최근 30일을 기본 조회기간으로 설정한다', () => {
+  const elements = {
+    startDate: { value: '' },
+    endDate: { value: '' },
+    recent30: { checked: false },
+    recent3m: { checked: true }
+  };
+  context.document.getElementById = id => elements[id] || null;
+
+  vm.runInContext('ensureDefaultDateRange()', context);
+
+  assert.match(elements.startDate.value, /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(elements.endDate.value, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(elements.recent30.checked, true);
+  assert.equal(elements.recent3m.checked, false);
+});
+
 test('출장일은 실제 가용 인일에서 차감한다', () => {
   setAvailability({
     engineers: [engineer],

@@ -39,6 +39,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (chkNone) chkNone.checked = false;
   if (chkMove) chkMove.checked = true;
 
+  ensureDefaultDateRange();
+
   await run();
 
   // 상단 버튼/네비 등 이벤트
@@ -1233,7 +1235,7 @@ function computeYAxisMax(values){
 }
 
 function upsertSiteCombo(canvas, rows) {
-  const labels   = siteRows.map(row => row.key);
+  const labels   = rows.map(row => row.key);
   const utilVals = labels.map(k => rows.find(r=>r.key===k)?.util || 0);
   const hdayVals = labels.map(k => rows.find(r=>r.key===k)?.hday || 0);
   const yMax     = computeYAxisMax(utilVals);
@@ -2163,7 +2165,7 @@ function ensureAvailabilityPanel() {
           color:#9fb2c7;
           font-size:12px;
         ">
-          각 Site 입력 인원 × 선택 기간 근무일수를 해당 Site 가용 인일에서 제외
+          각 분류 입력 인원 × 선택 기간 근무일수를 해당 분류 가용 인일에서 제외
         </div>
       </div>
     </div>
@@ -2659,6 +2661,20 @@ function setRecent30Dates() {
 
   if (startEl) startEl.value = toYMDLocal(start);
   if (endEl) endEl.value = toYMDLocal(end);
+}
+
+function ensureDefaultDateRange() {
+  const startEl = document.getElementById('startDate');
+  const endEl = document.getElementById('endDate');
+
+  if (startEl?.value && endEl?.value) return;
+
+  const recent30 = document.getElementById('recent30');
+  const recent3m = document.getElementById('recent3m');
+
+  if (recent3m) recent3m.checked = false;
+  if (recent30) recent30.checked = true;
+  setRecent30Dates();
 }
 function setRecent3mDates(){
   const end = new Date();
