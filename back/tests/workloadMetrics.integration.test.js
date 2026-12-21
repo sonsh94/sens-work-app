@@ -65,6 +65,8 @@ const engineer = {
   engineer_id: 1,
   group: 'PEE1',
   site: 'PT',
+  main_equipment: 'SUPRA_N',
+  multi_equipment: 'SUPRA_XP',
   hire_date: '2020-01-01',
   resigned_at: null
 };
@@ -137,6 +139,49 @@ test('해외 사이트 작업은 국내 워크로드 분자에서 제외한다',
   });
 
   assert.equal(result.totalHours, 4);
+});
+
+test('작업 로그를 요청한 8개 워크로드 분류로 배정한다', () => {
+  context.__rows = [
+    log('2026-12-18'),
+    log('2026-12-18', { group: 'PEE1', site: 'HS' }),
+    log('2026-12-18', { group: 'PEE1', site: 'CJ' }),
+    log('2026-12-18', { group: 'PEE2', site: 'IC', equipment_type: 'INTEGER XP' }),
+    log('2026-12-18', { group: 'PEE2', site: 'PT', equipment_type: 'PRECIA' }),
+    log('2026-12-18', { group: 'PEE2', site: 'HS', equipment_type: 'INTEGER PLUS' }),
+    log('2026-12-18', { group: 'PEE2', site: 'PT', equipment_type: 'INTEGER PLUS' }),
+    log('2026-12-18', { group: 'PSKH', site: 'CJ', equipment_type: 'HDW' })
+  ];
+
+  const categories = vm.runInContext(
+    '__rows.map(row => classifyWorkLog(row))',
+    context
+  );
+
+  assert.deepEqual(Array.from(categories), [
+    'SUPRA_PT',
+    'SUPRA_HS',
+    'CJ',
+    'IC',
+    'PRECIA',
+    'INTEGER_HS',
+    'INTEGER_PT',
+    'PSKH'
+  ]);
+});
+
+test('PRECIA 가용인원은 복수설비가 아니라 주설비로 분류한다', () => {
+  context.__engineerRows = [
+    { ...engineer, engineer_id: 1, group: 'PEE2', site: 'PT', main_equipment: 'PRECIA', multi_equipment: 'INTEGER' },
+    { ...engineer, engineer_id: 2, group: 'PEE2', site: 'PT', main_equipment: 'INTEGER', multi_equipment: 'PRECIA' }
+  ];
+
+  const categories = vm.runInContext(
+    '__engineerRows.map(row => classifyWorkloadEngineer(row))',
+    context
+  );
+
+  assert.deepEqual(Array.from(categories), ['PRECIA', 'INTEGER_PT']);
 });
 
 test('출장일은 실제 가용 인일에서 차감한다', () => {
