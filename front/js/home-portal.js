@@ -10,6 +10,7 @@
     'SECM_myself.html': ['SECM', '개인 역량과 성장 확인'],
     'myworks-execution.html': ['MyWorks 완료율', '일일 작업 완료 현황'],
     'workload.html': ['Workload', '그룹·사이트별 업무량'],
+    'rework-analysis.html': ['재작업 분석', '원인과 재작업률 확인'],
     'pci.html': ['PCI', '작업항목별 역량'],
     'top10.html': ['TOP10', '역량 현황'],
     'business.html': ['출장 관리', '국내·해외 출장'],
