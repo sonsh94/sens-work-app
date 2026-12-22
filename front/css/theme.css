@@ -73,12 +73,14 @@ html[data-theme="dark"] .home-portal #home-portal .tile small { color:#aebdd0 !i
 html[data-theme="dark"] input[type="date"] { color-scheme:dark; }
 @media print {
   :root[data-theme="dark"] { color-scheme:light; }
-  html[data-theme="dark"] body { background:#fff !important; color:#111 !important; }
+  html[data-theme="dark"] body, html[data-theme="dark"] body * {
+    background-color:#fff !important; color:#111 !important; border-color:#ddd !important;
+  }
   .sworks-theme-toggle { display:none !important; }
 }
 /* The control lives in the viewport because older pages use different nav layouts. */
 .sworks-theme-toggle {
-  position:fixed !important; right:16px; bottom:16px; z-index:100000 !important;
+  position:fixed !important; right:16px; bottom:16px; z-index:9000 !important;
   display:inline-flex !important; align-items:center; justify-content:center; gap:7px;
   min-width:102px; min-height:40px; padding:8px 12px !important;
   border-radius:999px !important; border:1px solid #8b9bb0 !important;
