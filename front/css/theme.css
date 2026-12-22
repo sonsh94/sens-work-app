@@ -78,11 +78,11 @@ html[data-theme="dark"] input[type="date"] { color-scheme:dark; }
   }
   .sworks-theme-toggle { display:none !important; }
 }
-/* The control lives in the viewport because older pages use different nav layouts. */
+/* Place the control beside Logout on the home page and in the header elsewhere. */
 .sworks-theme-toggle {
-  position:fixed !important; right:16px; bottom:16px; z-index:9000 !important;
+  position:static !important; z-index:auto !important; flex:none;
   display:inline-flex !important; align-items:center; justify-content:center; gap:7px;
-  min-width:102px; min-height:40px; padding:8px 12px !important;
+  min-width:102px; min-height:38px; padding:8px 12px !important;
   border-radius:999px !important; border:1px solid #8b9bb0 !important;
   background:#fff !important; color:#172338 !important;
   font:600 13px/1.2 system-ui,"Noto Sans KR",sans-serif !important;
@@ -92,4 +92,4 @@ html[data-theme="dark"] .sworks-theme-toggle {
   background:#30435b !important; color:#fff !important; border-color:#738aa7 !important;
 }
 .sworks-theme-toggle:focus-visible { outline:3px solid #80b7ff !important; outline-offset:3px; }
-@media (max-width:600px) { .sworks-theme-toggle { right:10px; bottom:calc(10px + env(safe-area-inset-bottom,0px)); min-width:40px; } }
+@media (max-width:600px) { .sworks-theme-toggle { min-width:40px; font-size:12px !important; padding:7px 9px !important; } }

@@ -30,7 +30,13 @@
       try { localStorage.setItem(key, next); } catch (_) {}
       apply(next);
     });
-    document.body.appendChild(button);
+    var header = document.querySelector('.masthead .auth') ||
+      document.querySelector('nav .sign-container.signed') ||
+      document.querySelector('nav .sign-container') ||
+      document.querySelector('nav .nav-container') ||
+      document.querySelector('header .auth') ||
+      document.querySelector('header');
+    (header || document.body).appendChild(button);
     apply(read());
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready);
